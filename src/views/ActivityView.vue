@@ -23,7 +23,7 @@ import { isAddress } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { evmSignature, wrapStateFromRevert } from '../core/status.ts'
 import { clock, ago } from '../core/format.ts'
-import { config, evmChain, evmTxUrl, evmAddressUrl } from '../config.ts'
+import { UNKNOWN_BRIDGE, bridgeContractProblem, config, evmChain, evmTxUrl, evmAddressUrl } from '../config.ts'
 import { submitTransaction, successfulReceipt, transactionPayload } from '../evm/transactions.ts'
 
 type Filter = 'all' | 'action' | 'pending' | 'done'
@@ -84,6 +84,7 @@ async function redeemWrap(i: Item) {
     await ensureChain(w.chainId)
     guard()
     const contract = net.contractAddress as `0x${string}`
+    if (bridgeContractProblem(w.chainId, contract)) throw new Error(UNKNOWN_BRIDGE)
     const args = [w.toAddress as `0x${string}`, w.tokenAddress as `0x${string}`, w.amount - w.fee, BigInt('0x' + w.id), evmSignature(w.signature)] as const
     const reader = readClient(w.chainId, { provider, chainId: w.chainId })
     // Simulate first: bridge.sol's revert reason says exactly why it cannot go yet.
