@@ -1,0 +1,23 @@
+# The plasma bot proxy (worker.ts). Copy to wrangler.toml in this directory,
+# then, from here:
+#
+#   npx wrangler secret put PLASMA_BOT_TOKEN
+#   npx wrangler deploy
+#
+# and set the repository variable VITE_PLASMA_BOT_URL to the Worker's URL.
+# No token belongs in this file or in the page build (docs/DEPLOY.md).
+
+name = "zenon-bridge-plasma"
+main = "worker.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Origins that may call the Worker, comma-separated. Empty allows none.
+ALLOWED_ORIGINS = "https://bridge.zenon.foo"
+
+# Optional per-client limit with the Workers rate limiting binding. Without
+# it, add a rate limiting rule for the Worker's route in the dashboard.
+# [[ratelimits]]
+# name = "RATE_LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 5, period = 60 }

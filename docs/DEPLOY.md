@@ -56,10 +56,29 @@ Authorization: Bearer <token with the plasma-bot ability>
 {"address": "z1…"}
 ```
 
-The endpoint allows any origin. A proxy that keeps the token off the page can
-be a Cloudflare Worker of twenty lines: accept `{address}`, check it is a z1
-address, forward with the token. Point `VITE_PLASMA_BOT_URL` at it and build
-with no token.
+The endpoint allows any origin, and a token built into the page is public:
+anyone can read it from the bundle and call the bot with it.
+
+`proxy/plasma-bot/worker.ts` is a Cloudflare Worker that keeps the token off
+the page. It accepts `{address}` only from the origins in `ALLOWED_ORIGINS`,
+checks that it is one Zenon user address, forwards it with the token from its
+`PLASMA_BOT_TOKEN` secret, and answers in its own words, never zenonhub's.
+To switch to it:
+
+1. In `proxy/plasma-bot/`, copy `wrangler.example.toml` to `wrangler.toml` and
+   set `ALLOWED_ORIGINS` to the deployed origin.
+2. `npx wrangler secret put PLASMA_BOT_TOKEN`, then `npx wrangler deploy`.
+3. Set the repository variable `VITE_PLASMA_BOT_URL` to the Worker's URL and
+   delete the `VITE_PLASMA_BOT_TOKEN` secret, so the next build carries no
+   token.
+4. Treat any token that has been in a published bundle as public: revoke it at
+   zenonhub and give the Worker a new one.
+
+The Origin check only keeps other websites from using the Worker through a
+visitor's browser; a script can send any Origin. Against scripted use, enable
+the optional `RATE_LIMITER` binding in `wrangler.toml` or add a rate limiting
+rule for the Worker's route. zenonhub fuses to an address once at a time, so a
+repeated request for the same address costs nothing there.
 
 The original default node, `wss://syrius-mainnet.zenon.community`, answers 404
 since 2026 and is not in `VITE_ZNN_NODE`'s default list.
