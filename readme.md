@@ -73,6 +73,7 @@ src/core/     pure logic: fees, status, referral, orchestrator health, plasma bo
 src/state/    reactive stores: node, wallets, bridge, activity, referral
 src/views/    Bridge, Activity, Liquidity, Stats (Status), Affiliate (Referral)
 tests/unit/   vitest, with mainnet fixtures
+proxy/        optional Cloudflare Worker that holds the plasma bot token (docs/DEPLOY.md)
 e2e/          devnet + anvil harness: both bridge contracts and a test orchestrator
 docs/         FUNCTIONALITY, ARCHITECTURE, TESTING, DEPLOY
 ```

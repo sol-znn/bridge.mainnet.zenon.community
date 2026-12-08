@@ -22,7 +22,7 @@ export default defineConfig({
     environment: 'node',
     coverage: {
       provider: 'v8', reporter: ['text', 'json-summary', 'html'],
-      include: ['src/core/**/*.ts', 'src/state/{operations,reconcile,zenon,evm,bridge,activity}.ts', 'src/evm/**/*.ts', 'src/wallet/**/*.ts', 'src/znn/client.ts', 'src/znn/validation.ts', 'scripts/dependency-notices.ts'],
+      include: ['src/core/**/*.ts', 'src/state/{operations,reconcile,zenon,evm,bridge,activity}.ts', 'src/evm/**/*.ts', 'src/wallet/**/*.ts', 'src/znn/client.ts', 'src/znn/validation.ts', 'proxy/**/*.ts', 'scripts/dependency-notices.ts'],
       reportsDirectory: process.env.QUALIFICATION_COVERAGE_DIR || 'coverage',
       exclude: ['src/core/dialog.ts'], // Focus/inertness is qualified in the real browser suite.
       thresholds: {
