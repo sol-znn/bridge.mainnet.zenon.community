@@ -23,14 +23,14 @@
     "lab:native": "node e2e/lab/native.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/jetbrains-mono": "^5.2.5",
-    "@fontsource-variable/space-grotesk": "^5.2.5",
-    "@lucide/vue": "1.66.0",
-    "@noble/curves": "^2.4.0",
-    "@noble/hashes": "^2.4.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@lucide/vue": "1.91.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
     "bech32": "^2.0.0",
-    "viem": "^2.57.13",
-    "vue": "^3.5.44"
+    "viem": "^2.58.13",
+    "vue": "^3.5.47"
   },
   "devDependencies": {
     "@openzeppelin/contracts": "^4.9.6",
