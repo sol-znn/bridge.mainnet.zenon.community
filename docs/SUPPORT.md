@@ -7,7 +7,7 @@
 | Syrius | Extension 0.3.0 and later, 0.1.x in a browser that still runs MV2, and the phone app 0.3.6 and later through `syrius://` links ([SYRIUS](SYRIUS.md)): account, chain and node checked; one prompt at a time; the cooldown after a decline waited out |
 | Nodes | The build's default, the node Syrius reports, or any node the user adds (`wss://`, or `ws://` to this machine); its network confirmed before anything is read |
 | EVM wallets | Any wallet announcing itself by EIP-6963, or `window.ethereum`; account and chain followed |
-| Bridge routes | Every pair the embedded bridge lists whose EVM side reads back: chain, key, decimals and halt flag |
+| Bridge routes | Every pair the embedded bridge lists whose EVM side reads back: chain, key, decimals and halt flag. On Ethereum and BNB Chain only the known bridge contract is used ([ARCHITECTURE](ARCHITECTURE.md#known-evm-bridge-contracts)) |
 | Swaps | Router quotes from KyberSwap, Across and LI.FI on Ethereum and BNB Chain, with router and spender addresses checked |
 | Liquidity | The configured wZNN pool, the LP bridge and the stake contract |
 | Recovery | Unconfirmed sends kept and checked by hash, see [RECOVERY](RECOVERY.md) |

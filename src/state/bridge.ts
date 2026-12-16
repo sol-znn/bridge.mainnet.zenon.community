@@ -19,7 +19,7 @@ import {
 } from '../znn/api.ts'
 import { assessHealth, isDown, type Health } from '../core/orchestrators.ts'
 import { mapLimit } from '../core/paging.ts'
-import { evmChain } from '../config.ts'
+import { UNKNOWN_BRIDGE, bridgeContractProblem, evmChain } from '../config.ts'
 import { publicKeyToAddress } from 'viem/accounts'
 import { fromBase64, toHex } from '../znn/primitives.ts'
 import type { ZenonApi } from '../znn/api.ts'
@@ -123,8 +123,12 @@ async function evmNetwork(chainId: number, contract: `0x${string}`, expectedTss:
     if (bt <= 0n || conf <= 0n || bt > BigInt(Number.MAX_SAFE_INTEGER) || conf > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Bridge timing metadata is invalid')
     return { blockTime: Number(bt), confirmations: Number(conf), halted, error: '', tssMatches: true, height }
   } catch (err) {
-    return { blockTime: chainId === 56 ? 3 : 12, confirmations: 0, halted: null, tssMatches: false, height: null, error: (err as Error).message.split('\n')[0] }
+    return unavailableNetwork(chainId, (err as Error).message.split('\n')[0])
   }
+}
+
+function unavailableNetwork(chainId: number, error: string): EvmNetworkInfo {
+  return { blockTime: chainId === 56 ? 3 : 12, confirmations: 0, halted: null, tssMatches: false, height: null, error }
 }
 
 let bridgeRequest = 0
@@ -159,7 +163,9 @@ export function loadBridge(): Promise<void> {
       const routes: Route[] = []
       await mapLimit(networks, async (n) => {
         const contract = n.contractAddress as `0x${string}`
-        const net = await evmNetwork(n.chainId, contract, expectedTss)
+        // A contract other than the known deployment is not asked about its own health.
+        const unknown = bridgeContractProblem(n.chainId, contract)
+        const net = unknown ? unavailableNetwork(n.chainId, unknown) : await evmNetwork(n.chainId, contract, expectedTss)
         nets[n.chainId] = net
         await mapLimit(n.tokenPairs, async (pair) => {
           const [zts, side] = await Promise.all([ztsToken(a, pair.tokenStandard), evmSide(n.chainId, contract, pair.tokenAddress as `0x${string}`)])
@@ -225,6 +231,7 @@ export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', se
   if (bridge.info?.halted || bridge.info?.allowKeyGen) return 'Bridge is paused'
   if (route) {
     const net = bridge.evmNetworks[route.chainId]
+    if (bridgeContractProblem(route.chainId, route.contract) || net?.error === UNKNOWN_BRIDGE) return UNKNOWN_BRIDGE
     if (!net || net.error || net.halted !== false || !net.tssMatches || !route.zts || !route.evm || !route.evmInfo) return 'Destination configuration unavailable'
     if (direction === 'wrap' && !route.canWrap || direction === 'unwrap' && !route.canUnwrap) return 'Route is closed'
   }

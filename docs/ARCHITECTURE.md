@@ -106,6 +106,20 @@ read through the connected EVM wallet once it is on that chain. Transfers
 remembered in the browser carry their Zenon chain identifier and show only on
 that chain.
 
+### Known EVM bridge contracts
+
+The node names each network's EVM contract, and the signing-key check that
+follows compares that contract with a key the same node reports. A node that
+answers both could otherwise choose the contract that receives an approval and
+an unwrap. `KNOWN_EVM_BRIDGES` in `src/config.ts` therefore fixes the contract
+on the public EVM chains (Ethereum and BNB Chain). On those chains a network
+that names any other contract is not read for health, its routes stay closed,
+the action reads "Unknown bridge contract", and Activity will not send a
+redeem to it. This holds whichever Zenon chain the node says it is on, the
+Advanced health override included. Chains with no recorded deployment, such as
+the lab's anvil, keep the key and chain checks alone. If the bridge is ever
+redeployed, its routes stay closed until a release records the new address.
+
 ## Orchestrator status
 
 There is no public orchestrator monitor any more (status.bridge.zenon.community

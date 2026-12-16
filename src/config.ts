@@ -182,6 +182,31 @@ export function evmAddressUrl(chainId: number, address: string): string {
   return e ? `${e}/address/${address}` : ''
 }
 
+/**
+ * The EVM bridge deployments on the public EVM chains, as read from mainnet on
+ * 2026-10-12 (docs/FUNCTIONALITY.md).
+ *
+ * The node in use names the EVM contract of every network, and the only check
+ * on that name is the signing key, which the same node also reports. A node
+ * that answers both, whether one the user added, the wallet's or a default
+ * that was taken over, would otherwise choose the contract an approval and an
+ * unwrap go to. On these chains no other contract is used, whichever Zenon
+ * chain the node says it is on. A redeployment needs a release; until then its
+ * routes stay closed.
+ */
+export const KNOWN_EVM_BRIDGES: Readonly<Record<number, `0x${string}`>> = {
+  1: '0xA98706106F7710d743186031be2245F33AceA106',
+  56: '0x7293e3FF2f1B5A1E1222a427166E8E83605bEcCf',
+}
+
+export const UNKNOWN_BRIDGE = 'Unknown bridge contract'
+
+/** Why `contract` cannot be the bridge on EVM chain `chainId`, or '' when it can. */
+export function bridgeContractProblem(chainId: number, contract: string): string {
+  const known = KNOWN_EVM_BRIDGES[chainId]
+  return known && known.toLowerCase() !== contract.toLowerCase() ? UNKNOWN_BRIDGE : ''
+}
+
 // Embedded contracts, the same on every network.
 export const BRIDGE = 'z1qxemdeddedxdrydgexxxxxxxxxxxxxxxmqgr0d'
 export const LIQUIDITY = 'z1qxemdeddedxlyquydytyxxxxxxxxxxxxflaaae'

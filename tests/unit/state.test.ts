@@ -6,7 +6,8 @@ import { formatAddress, toBase64, toHex } from '../../src/znn/primitives.ts'
 
 const mock = vi.hoisted(() => ({ reader: {} as any }))
 vi.mock('../../src/evm/client.ts', () => ({ readClient: () => mock.reader }))
-const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', eth = '0x' + '12'.repeat(20), contract = '0x' + '34'.repeat(20)
+// The fixture network is on chain 1, where only the known Ethereum deployment is accepted.
+const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', eth = '0x' + '12'.repeat(20), contract = '0xA98706106F7710d743186031be2245F33AceA106', stranger = '0x' + '34'.repeat(20)
 const zAccount = formatAddress(Uint8Array.from([0, ...Array(19).fill(7)]))
 const pub = secp256k1.getPublicKey(Uint8Array.from([...Array(31).fill(0), 1]), false)
 const tss = publicKeyToAddress(('0x' + toHex(pub)) as `0x${string}`)
@@ -80,6 +81,30 @@ describe('current route and health authority', () => {
     if (field === 'chain') mock.reader.getChainId.mockResolvedValue(56)
     const { bridge } = await prepare()
     expect(bridge.routes[0].canWrap).toBe(false); expect(bridge.routes[0].canUnwrap).toBe(false)
+  })
+  it('closes a route whose contract is not the known deployment, even when its key matches', async () => {
+    const a = fixture(); a.networks.mockResolvedValue([{ ...network(), contractAddress: stranger }])
+    const { bridge, transferBlocker, nodeContext } = await prepare(a)
+    const route = bridge.routes[0]
+    expect(route).toMatchObject({ contract: stranger, canWrap: false, canUnwrap: false })
+    expect(bridge.evmNetworks[1]).toMatchObject({ error: 'Unknown bridge contract', tssMatches: false, halted: null })
+    expect(mock.reader.readContract.mock.calls.some(([args]: any[]) => args.functionName === 'tss')).toBe(false)
+    bridge.health = { state: 'online' } as any; bridge.healthAt = Date.now(); bridge.context = nodeContext()
+    expect(transferBlocker(route, 'unwrap')).toBe('Unknown bridge contract')
+    expect(transferBlocker(route, 'unwrap', true)).toBe('Unknown bridge contract')
+    expect(transferBlocker({ ...route, contract: contract as `0x${string}` }, 'unwrap', true)).toBe('Unknown bridge contract')
+  })
+  it('refuses a stranger contract after load even if the network entry was not marked', async () => {
+    const { bridge, transferBlocker, nodeContext } = await prepare()
+    bridge.health = { state: 'online' } as any; bridge.healthAt = Date.now(); bridge.context = nodeContext()
+    expect(transferBlocker(bridge.routes[0], 'unwrap')).toBe('')
+    expect(transferBlocker({ ...bridge.routes[0], contract: stranger as `0x${string}` }, 'unwrap')).toBe('Unknown bridge contract')
+  })
+  it('leaves chains without a known deployment to the key and chain checks', async () => {
+    mock.reader.getChainId.mockResolvedValue(31337)
+    const a = fixture(); a.networks.mockResolvedValue([{ ...network(), chainId: 31337, contractAddress: stranger }])
+    const { bridge } = await prepare(a)
+    expect(bridge.routes[0]).toMatchObject({ chainId: 31337, contract: stranger, canWrap: true, canUnwrap: true })
   })
   it('requires fresh configuration and health even with valid open contracts', async () => {
     const { bridge, transferBlocker, node, nodeContext } = await prepare()

@@ -12,13 +12,14 @@ import { activity } from '../../src/state/activity.ts'
 import { toasts } from '../../src/state/toasts.ts'
 import { accepted } from '../../src/state/ack.ts'
 import { bridgeAbi, erc20Abi, pairAbi } from '../../src/evm/abi.ts'
-import { BRIDGE, config } from '../../src/config.ts'
+import { BRIDGE, KNOWN_EVM_BRIDGES, config } from '../../src/config.ts'
 import { operations, journalSubmission, restoreOperations } from '../../src/state/operations.ts'
 import * as wallet from '../../src/wallet/syrius.ts'
 
 const zAddress = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d'
 const eAddress = '0x1212121212121212121212121212121212121212'
-const eContract = '0x3434343434343434343434343434343434343434'
+// The fixture network is Ethereum (chain 1), where only the known bridge deployment is accepted.
+const eContract = KNOWN_EVM_BRIDGES[1]
 const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx'
 const token = { name: 'Zenon', symbol: 'ZNN', decimals: 8, tokenStandard: zts }
 const sent: any[] = []
