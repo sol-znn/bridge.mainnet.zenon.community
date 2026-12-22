@@ -11,7 +11,7 @@ import { bridge, loadBridge, loadHealth, momentumSeconds, nodeContext } from '..
 import { api, node, hostOf } from '../state/zenon.ts'
 import { ACTIVE_WITHIN_S } from '../core/orchestrators.ts'
 import { ago, duration } from '../core/format.ts'
-import { config, evmAddressUrl, evmChain } from '../config.ts'
+import { config, evmAddressUrl, evmChain, evmTxUrl } from '../config.ts'
 import type { LiquidityInfo } from '../znn/api.ts'
 
 const totals = ref<{ wraps: number; unwraps: number } | null>(null)
@@ -96,6 +96,16 @@ const verdict = computed(() => {
   if (s === 'idle') return 'No signing lately.'
   return 'Status unknown.'
 })
+// Both directions wait for the same orchestrators, so they are one list.
+const waiting = computed(() => [
+  ...(h.value?.waiting ?? []).map((w) => ({ ...w, key: w.id, where: `to ${evmChain(w.chainId).name}`, href: config.zenonExplorerTx(w.id) })),
+  ...(h.value?.arrivals ?? []).map((u) => ({ ...u, id: u.hash, key: `${u.hash}:${u.logIndex}`, where: `from ${evmChain(u.chainId).name}`, href: evmTxUrl(u.chainId, u.hash) })),
+].sort((a, b) => b.ageSeconds - a.ageSeconds))
+// What was not read is said, or "none waiting" would claim more than it knows.
+const evmSide = computed(() => bridge.networks.map((n) => {
+  const since = bridge.unwrapsSince[n.chainId]
+  return `${n.name} ${since ? `checked for the last ${duration(now.value - since)}` : 'not checked'}`
+}).join(' · '))
 const iso = (ms: number) => new Date(ms).toISOString()
 const halted = (v: boolean | null | undefined) =>
   v ? { tone: 'danger' as const, label: 'Halted' } : v === null || v === undefined ? { tone: 'dim' as const, label: 'Unknown' } : { tone: 'ok' as const, label: 'Running' }
@@ -138,6 +148,7 @@ function blockPace(chainId: number) {
         <p v-else-if="bridge.healthAt" class="mt-2 text-xs text-dim" :title="iso(bridge.healthAt)">
           Read {{ ago(bridge.healthAt / 1000, now) }} · 300 blocks scanned · {{ bridge.healthSampled ? 'unsigned sampled' : 'all unsigned read' }}
         </p>
+        <p v-if="bridge.healthAt && evmSide" class="mt-1 text-xs text-dim" data-testid="evm-side" title="Unwraps an EVM bridge logged that have not reached Zenon">Unwraps: {{ evmSide }}</p>
       </div>
       <div class="kpis">
         <div>
@@ -146,7 +157,7 @@ function blockPace(chainId: number) {
         </div>
         <div>
           <div class="label">Waiting to sign</div>
-          <div class="kpi">{{ h ? bridge.unsignedCount : '–' }}</div>
+          <div class="kpi">{{ h ? bridge.unsignedCount + h.arrivals.length : '–' }}</div>
         </div>
         <div>
           <div class="label">Oldest wait</div>
@@ -158,13 +169,13 @@ function blockPace(chainId: number) {
         </div>
       </div>
 
-      <div v-if="h?.waiting.length" class="border-t border-line px-4 py-3 md:px-5">
+      <div v-if="waiting.length" class="border-t border-line px-4 py-3 md:px-5" data-testid="waiting">
         <div class="label mb-2">Waiting for a signature</div>
         <div class="grid gap-1">
-          <div v-for="w in h.waiting" :key="w.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <div v-for="w in waiting" :key="w.key" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <Amount :value="BigInt(w.amount)" :decimals="w.decimals" :symbol="w.symbol" />
-            <span class="text-dim">to {{ evmChain(w.chainId).name }}</span>
-            <Address :value="w.id" :href="config.zenonExplorerTx(w.id)" :copy="false" class="text-dim" />
+            <span class="text-dim">{{ w.where }}</span>
+            <Address :value="w.id" :href="w.href" :copy="false" class="text-dim" />
             <span class="mono ml-auto text-warn">{{ duration(w.ageSeconds) }}</span>
           </div>
         </div>

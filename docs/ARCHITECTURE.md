@@ -27,6 +27,7 @@ Routes use network class, EVM chain, bridge contract, Zenon token standard and E
 | Network/token metadata | Two network tasks and two token tasks per network |
 | Redeem state | Current reader chain, exact ID, fresh EVM head; unread state is unavailable |
 | Health observation | At most 100 unsigned requests and 300 recent bridge blocks; sample bounds visible |
+| Unregistered unwraps | `Unwrapped` logs past finality, 9,900 blocks per read and at most five reads back; the 100 oldest looked up on Zenon; how far back shown per chain |
 | Momentum times | Each height once per node, at most 100 for one list, spread over it; the rest lie between two that were read |
 | Chain pace | Zenon over the last 30 momentums, an EVM chain over the last 1,000 blocks; the contract's figure when that can't be read |
 | Pool/stake data | Captured account/provider/node/program identity; fresh read before signing |
@@ -124,14 +125,34 @@ is derived from the chain:
   "seen signing".
 - `getAllUnsignedWrapTokenRequests` lists wraps without a signature. One past
   finality for six hours means the ceremony is not happening.
+- The EVM bridges log every `Unwrapped`. One past its confirmations that
+  `getUnwrapTokenRequestByHashAndLog` does not find waits for the same
+  orchestrators, and nothing on Zenon shows it. After the last signature of
+  2026-08-30 unwraps went in while every other sign still said online. Logs
+  the orchestrators skip (no user address to pay, or a token Zenon does not
+  redeem) do not count.
 
-The verdict, in order: halted, key generation, stalled (6 h), delayed (1 h),
-online (a signature in the last 24 h), idle. Halted, key generation and
-stalled show the red banner on every page but Status, in the same words the
-action button uses: "Bridge is halted", "New key in progress", "Bridge is
-stalled". The form carries no second note. The Advanced "Send anyway" switch
-overrides only a health warning; halted contracts and configuration/identity
-guards still block writes. Thresholds are in `src/core/orchestrators.ts`.
+The last of these is only as good as the EVM RPC. The default ones keep logs for
+10,000 blocks, about 33 hours on Ethereum and 75 minutes on BNB Chain; a
+connected wallet's RPC may reach five times that. Status says how far back each
+chain was read, or "not checked" when the RPC refused, which leaves the verdict
+to the other signs. An unwrap found once stays in view until the node in use
+has it, for as long as the page is open, also while its chain can't be read.
+
+Orchestrators normally take about 20 minutes (the median of 71 unwraps from
+2023 to 2026; nine in ten within 45). Six of those took over six hours, and
+each time other requests were being signed meanwhile. So an unwrap that is late
+by itself reads as delayed, and as a stall only when nothing was signed for six
+hours since it came.
+
+The verdict, in order: halted, key generation, stalled (a wrap waiting 6 h, or
+an unwrap with nothing signed for 6 h since), delayed (either waiting 1 h),
+online (a signature in the last 24 h), idle. Halted, key generation and stalled
+show the red banner on every page but Status, in the same words the action
+button uses: "Bridge is halted", "New key in progress", "Bridge is stalled".
+The form carries no second note. The Advanced "Send anyway" switch overrides
+only a health warning; halted contracts and configuration/identity guards still
+block writes. Thresholds are in `src/core/orchestrators.ts`.
 
 ## Writes
 

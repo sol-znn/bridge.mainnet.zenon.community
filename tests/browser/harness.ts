@@ -116,7 +116,7 @@ Object.assign(bridge,{
     evm:{name:'Wrapped Zenon',symbol:'wZNN',decimals:8},evmInfo:{minAmount:100000000n,redeemDelay:90n,bridgeable:true,redeemable:true,owned:true},canWrap:true,canUnwrap:true}],
   context:nodeContext(), readAt:Date.now(), healthAt:Date.now(),
   evmNetworks:{1:{blockTime:12,confirmations:90,halted:false,tssMatches:true,height:256n,error:''}},
-  health:{state:'idle',label:'Idle',tone:'dim',message:'',waiting:[],oldestWaitSeconds:0,lastAction:null,orchestrators:[],scannedSince:null},
+  health:{state:'idle',label:'Idle',tone:'dim',message:'',waiting:[],arrivals:[],oldestWaitSeconds:0,lastAction:null,orchestrators:[],scannedSince:null},
 })
 api.value = {
   balances:async()=>{if(knobs.failBalances)throw new Error('balance fixture failure');return {[zts]:1000_00000000n}},

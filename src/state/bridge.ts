@@ -19,11 +19,12 @@ import {
 } from '../znn/api.ts'
 import { assessHealth, isDown, type Health } from '../core/orchestrators.ts'
 import { mapLimit } from '../core/paging.ts'
-import { momentumTimes } from './momentums.ts'
 import { evmChain } from '../config.ts'
 import { publicKeyToAddress } from 'viem/accounts'
 import { fromBase64, toHex } from '../znn/primitives.ts'
 import type { ZenonApi } from '../znn/api.ts'
+import { momentumTimes } from './momentums.ts'
+import { unregisteredUnwraps } from './unwraps.ts'
 import type { PublicClient } from 'viem'
 
 export interface EvmToken {
@@ -89,6 +90,8 @@ export const bridge = reactive({
   healthError: '',
   unsignedCount: 0,
   healthSampled: false,
+  /** How far back each EVM chain was read for unwraps Zenon lacks, in unix seconds; null when it could not be. */
+  unwrapsSince: {} as Record<number, number | null>,
 })
 
 export const READ_TTL_MS = 180_000
@@ -177,7 +180,7 @@ export function invalidateBridge() {
   healthRequest++
   active = null
   Object.assign(bridge, { loaded: false, readAt: 0, healthAt: 0, context: '', health: null,
-    info: null, orch: null, meta: {}, routes: [], networks: [], evmNetworks: {}, healthError: '', healthLoading: false })
+    info: null, orch: null, meta: {}, routes: [], networks: [], evmNetworks: {}, unwrapsSince: {}, healthError: '', healthLoading: false })
 }
 
 export function loadBridge(): Promise<void> {
@@ -235,7 +238,8 @@ export async function loadHealth() {
   bridge.healthLoading = true
   const current = () => request === healthRequest && api.value === a && nodeContext() === key && bridge.info === info
   try {
-    const [unsigned, blocks, pillars] = await Promise.all([a.unsignedWraps(0, 100), a.bridgeBlocks(3), a.pillarsByProducer()])
+    const chains = bridge.networks.map((network) => ({ network, confirmations: bridge.evmNetworks[network.chainId]?.confirmations ?? 0 }))
+    const [unsigned, blocks, pillars, unwraps] = await Promise.all([a.unsignedWraps(0, 100), a.bridgeBlocks(3), a.pillarsByProducer(), unregisteredUnwraps(a, chains)])
     if (!current()) return
     const timeOf = await momentumTimes(a, unsigned.list.map((w) => w.creationMomentumHeight), momentumSeconds())
     if (!current()) return
@@ -243,7 +247,13 @@ export async function loadHealth() {
       momentumSeconds: momentumSeconds(), halted: info.halted, allowKeyGen: info.allowKeyGen,
       unsigned: unsigned.list.map((w) => ({ id: w.id, creationMomentumHeight: w.creationMomentumHeight, createdAt: timeOf(w.creationMomentumHeight),
         confirmationsToFinality: w.confirmationsToFinality, amount: w.amount.toString(), symbol: w.token?.symbol ?? '', decimals: w.token?.decimals ?? 8, chainId: w.chainId })),
+      unregistered: unwraps.waiting.map((u) => {
+        const route = routeByEvmToken(u.chainId, u.token)
+        return { chainId: u.chainId, hash: u.hash, logIndex: u.logIndex, amount: u.amount.toString(), at: u.at,
+          symbol: route?.evm?.symbol ?? route?.zts?.symbol ?? '', decimals: route?.evm?.decimals ?? route?.zts?.decimals ?? 8 }
+      }),
       blocks, pillarsByProducer: pillars })
+    bridge.unwrapsSince = unwraps.since
     bridge.healthAt = Date.now()
     bridge.checking = false
     bridge.healthError = ''
