@@ -190,6 +190,59 @@ describe('proof that a replaced original can never land', () => {
   })
 })
 
+describe('a send the wallet changed before it went out', () => {
+  // An approval whose amount the user edited has the hash the wallet gave, and other calldata.
+  const edited: Tx = { hash, nonce: 5, at: 998n, input: '0x9999' }
+  const check = (x: Awaited<ReturnType<typeof lost>>, txs: Tx[], head = 1000n) => (o: typeof x.operation) => x.reconcileEvm(chain(head, txs).reader, o)
+
+  it.each([['calldata', {}], ['contract', { input: '0x1234', to: account }], ['account', { input: '0x1234', from: contract }], ['calldata, and reverted', { status: 'reverted' }]] as const)('is named as such once mined with another %s, and stays held', async (_what, change) => {
+    const x = await lost()
+    expect(await check(x, [{ ...edited, ...change }])(x.operation)).toBe('altered')
+    expect(x.operation).toMatchObject({ hash, state: 'unknown' }); expect(x.held()).toBe(true)
+  })
+  it('waits like any other while it is pending or barely mined', async () => {
+    const x = await lost()
+    for (const at of [null, 1000n]) {
+      expect(await check(x, [{ ...edited, at }])(x.operation)).toBe('pending')
+      await expect(x.reviewAlteredOperation(x.operation.id, true, check(x, [{ ...edited, at }]))).rejects.toThrow('Not confirmed yet')
+    }
+    expect(x.operation.state).toBe('unknown'); expect(x.held()).toBe(true)
+  })
+  it('closes on the user\'s word without a wait, and the same send may be made again', async () => {
+    const x = await lost(), look = vi.fn(check(x, [edited]))
+    await expect(x.reviewAlteredOperation(x.operation.id, false, look)).rejects.toThrow('Tick the box'); expect(look).not.toHaveBeenCalled()
+    await x.reviewAlteredOperation(x.operation.id, true, look)
+    x.restoreOperations(); expect(x.operations.error).toBe('')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'replaced', alteredAt: Math.floor(Date.now() / 1000) }); expect(x.operations.entries[0].replacedBy).toBeUndefined()
+    expect(x.held()).toBe(false); expect(x.beginOperation(intent).state).toBe('awaiting-wallet')
+  })
+  it('closes in every tab, and never while one of them holds a wallet prompt', async () => {
+    const here = await lost(); vi.resetModules(); const there = await import('../../src/state/operations.ts')
+    vi.stubGlobal('window', {}); vi.stubGlobal('navigator', { locks: { request: vi.fn(async (_name, _options, job) => job(null)) } })
+    await expect(here.reviewAlteredOperation(here.operation.id, true, check(here, [edited]))).rejects.toThrow('Another tab')
+    vi.stubGlobal('window', undefined); await here.reviewAlteredOperation(here.operation.id, true, check(here, [edited]))
+    expect(there.beginOperation(different).state).toBe('awaiting-wallet'); expect(there.operations.entries[0]).toMatchObject({ state: 'replaced', alteredAt: here.operation.alteredAt })
+  })
+  it('keeps the outcome the check found instead', async () => {
+    const x = await lost()
+    await x.reviewAlteredOperation(x.operation.id, true, check(x, [{ hash, nonce: 5, at: 998n }]))
+    expect(x.operation).toMatchObject({ state: 'confirmed' }); expect(x.operation.alteredAt).toBeUndefined()
+    await expect(x.reviewAlteredOperation(x.operation.id, true, check(x, [edited]))).rejects.toThrow("can't be dismissed")
+  })
+  it('lends its nonce only when it came from the same account', async () => {
+    const x = await lost()
+    // A relayer's nonce would let a stranger's transaction pass for a replacement.
+    await check(x, [{ ...edited, from: contract, nonce: 77 }])(x.operation); expect(x.operation.nonce).toBeUndefined()
+    await check(x, [edited])(x.operation); expect(x.operation.nonce).toBe(5)
+  })
+  it('is no way to pass off another transaction as a send that had no hash', async () => {
+    const x = await lost(), blank = { ...x.operation, hash: undefined }
+    await expect(x.reconcileEvm(chain(1000n, [{ ...edited, hash: other }]).reader, blank, other)).rejects.toThrow('different send')
+    await expect(x.reconcileEvm(chain(1000n, [{ ...edited, hash: other, input: '0x1234', from: contract, at: null }]).reader, blank, other)).rejects.toThrow('different send')
+    await expect(x.reconcileReplacement(chain(1000n, [{ ...edited, hash: other, from: contract }]).reader, x.operation, other)).rejects.toThrow('different send')
+  })
+})
+
 describe('two sends of this page that look alike', () => {
   const landed: Tx = { hash: other, nonce: 5, at: 998n }
   /** An identical send, already confirmed under `other`, then the one the page lost track of. */
@@ -283,7 +336,8 @@ describe('the journal keeps replacements honest', () => {
     expect(x.beginOperation(different).state).toBe('awaiting-wallet')
     expect(x.operation).toMatchObject({ nonce: 5, state: 'unknown' })
   })
-  it.each([{ nonce: -1 }, { nonce: 1.5 }, { state: 'replaced' }, { replacedBy: other }, { droppedAt: 1 }, { seenAt: 1 }])('reads a malformed record as unreadable: %o', async (change) => {
+  it.each([{ nonce: -1 }, { nonce: 1.5 }, { state: 'replaced' }, { replacedBy: other }, { droppedAt: 1 }, { seenAt: 1 },
+    { alteredAt: 2_000_000_000 }, { state: 'replaced', alteredAt: 1 }, { state: 'replaced', alteredAt: 2_000_000_000, replacedBy: other }])('reads a malformed record as unreadable: %o', async (change) => {
     const x = await lost(5)
     const stored = JSON.parse(storage.get('bridge.operations.v1')!)
     storage.set('bridge.operations.v1', JSON.stringify([{ ...stored[0], ...change }]))

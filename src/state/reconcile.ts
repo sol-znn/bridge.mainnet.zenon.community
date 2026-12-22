@@ -30,9 +30,10 @@ export async function reconcileZenon(a: ZenonApi, operation: Operation, hash = o
  *   open        the network dropped it, but its nonce is unused: it may still land
  *   displaced   another transaction used its nonce, and the reader can't say which
  *   missing     the network doesn't have it, and its nonce was never seen
+ *   altered     mined under its hash, with other details than were asked for
  *   unsure      this RPC won't say whether the network has it
  */
-export type EvmOutcome = 'resolved' | 'pending' | 'open' | 'displaced' | 'missing' | 'unsure'
+export type EvmOutcome = 'resolved' | 'pending' | 'open' | 'displaced' | 'missing' | 'altered' | 'unsure'
 
 /** Null when the network has none. Undefined for any other answer: BNB Chain's public RPC refuses hashes it doesn't know. */
 const absent = (error: unknown) => (error instanceof TransactionNotFoundError || error instanceof TransactionReceiptNotFoundError ? null : undefined)
@@ -46,19 +47,24 @@ const REPLACED_DEPTH_SECONDS = 12n
 /** The transaction and its receipt, each null when the network has none and undefined when it can't be told. */
 async function lookUp(reader: PublicClient, operation: Operation, hash: `0x${string}`) {
   const [chainId, transaction, receipt] = await Promise.all([reader.getChainId(), reader.getTransaction({ hash }).catch(absent), reader.getTransactionReceipt({ hash }).catch(absent)])
-  const account = operation.account
-  if (chainId !== operation.chainId || transaction && (!same(transaction.hash, hash) || !same(transaction.from, account)) ||
-    receipt && (!same(receipt.transactionHash, hash) || !same(receipt.from, account)) ||
+  if (chainId !== operation.chainId || transaction && !same(transaction.hash, hash) || receipt && !same(receipt.transactionHash, hash) ||
+    transaction && receipt && !same(receipt.from, transaction.from) ||
     transaction?.blockHash && receipt && (!same(transaction.blockHash, receipt.blockHash) || transaction.blockNumber !== receipt.blockNumber)) throw new Error('That transaction is a different send')
   // One node of a pool may still call it pending when another has its receipt.
   return { transaction, receipt: transaction && !transaction.blockHash ? null : receipt }
 }
 type Found = Awaited<ReturnType<typeof lookUp>>
 
+const payloadOf = (operation: Operation) => JSON.parse(operation.payload) as { to: string; data: string; value: string }
 function sameCall(operation: Operation, transaction: NonNullable<Found['transaction']>): boolean {
-  const payload = JSON.parse(operation.payload) as { to: string; data: string; value: string }
+  const payload = payloadOf(operation)
   return same(transaction.to, payload.to) && same(transaction.input, payload.data) && transaction.value.toString() === payload.value
 }
+
+/** From the account that was asked, and the call that was asked of it. */
+const asAsked = (operation: Operation, { transaction, receipt }: Found) =>
+  (!transaction || same(transaction.from, operation.account) && sameCall(operation, transaction)) &&
+  (!receipt || same(receipt.from, operation.account) && same(receipt.to, payloadOf(operation).to))
 
 /** On the canonical chain, deep enough, and still the chain that was asked. */
 async function settled(reader: PublicClient, operation: Operation, receipt: NonNullable<Found['receipt']>, current: () => boolean, confirmations: number): Promise<boolean> {
@@ -73,14 +79,22 @@ async function settled(reader: PublicClient, operation: Operation, receipt: NonN
 export async function reconcileEvm(reader: PublicClient, operation: Operation, hash = operation.hash, current: () => boolean = () => true, confirmations = 2): Promise<EvmOutcome> {
   if (operation.source !== 'evm' || operation.state === 'mismatch') throw new Error('Wallet sent different details. Contact wallet support.')
   if (!validHash('evm', hash)) throw new Error('Paste the hash from your wallet')
-  const { transaction, receipt } = await lookUp(reader, operation, hash as `0x${string}`)
+  const found = await lookUp(reader, operation, hash as `0x${string}`), { transaction, receipt } = found
   if (!current()) return 'pending'
-  if (transaction && !sameCall(operation, transaction) || receipt && !same(receipt.to, JSON.parse(operation.payload).to)) throw new Error('That transaction is a different send')
-  const original = same(operation.hash, hash)
+  const original = same(operation.hash, hash), asked = asAsked(operation, found)
+  if (!original && !asked) throw new Error('That transaction is a different send')
   if (!original && heldByAnother(operation, hash)) throw new Error('That hash belongs to another send')
-  if (original && transaction) { noteNonce(operation.id, transaction.nonce); noteSeen(operation.id) }
+  if (original && transaction) {
+    // A relayed transaction has its relayer's nonce, which says nothing about this account's.
+    if (same(transaction.from, operation.account)) noteNonce(operation.id, transaction.nonce)
+    noteSeen(operation.id)
+  }
   if (transaction && receipt) {
     if (!await settled(reader, operation, receipt, current, confirmations)) return 'pending'
+    // The wallet put something else under the hash it gave: an approval's amount
+    // the user edited, or a smart account's relayed call. That request is over,
+    // but what came of it is for the user to see, so nothing is recorded here.
+    if (!asked) return 'altered'
     updateOperation(operation.id, { hash, state: receipt.status === 'success' ? 'confirmed' : 'reverted' })
     return 'resolved'
   }
@@ -113,12 +127,13 @@ export async function reconcileReplacement(reader: PublicClient, operation: Oper
   const { transaction, receipt } = await lookUp(reader, operation, hash as `0x${string}`)
   if (!current()) return 'pending'
   if (!transaction || !receipt) return transaction === undefined || receipt === undefined ? 'unsure' : 'pending'
+  if (!same(transaction.from, operation.account)) throw new Error('That transaction is a different send')
   // Where the nonce went to another send of this page, the call was made once, by that one.
   const repeated = sameCall(operation, transaction) && !heldByAnother(operation, hash)
   const mined = await reader.getBlock({ blockNumber: receipt.blockNumber })
   if (operation.nonce === undefined) {
     const original = await lookUp(reader, operation, operation.hash as `0x${string}`)
-    if (original.transaction) noteNonce(operation.id, original.transaction.nonce)
+    if (original.transaction && same(original.transaction.from, operation.account)) noteNonce(operation.id, original.transaction.nonce)
     else if (original.transaction !== null || original.receipt !== null) return 'unsure'
     else if (!repeated || Number(mined.timestamp) < operation.createdAt - CLOCK_SLACK_SECONDS) throw new Error("Can't tell that it replaced this send")
   }

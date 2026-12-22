@@ -23,7 +23,8 @@ const zenon = () => ({
   unwrapByHashAndLog: vi.fn(async () => null),
 })
 /** Only `mined` is known to this chain: the hash, its nonce, and what it called. */
-function chain(mined: { hash: string; nonce: number; to?: string; input?: string; status?: string } | null) {
+function chain(mined: { hash: string; nonce: number; to?: string; input?: string; status?: string; from?: string; unwraps?: boolean } | null) {
+  const from = mined?.from ?? account, unwraps = mined?.unwraps ?? !mined?.to
   const log = { address: contract, topics: encodeEventTopics({ abi: bridgeAbi, eventName: 'Unwrapped', args: { from: account as `0x${string}`, token: token as `0x${string}` } }),
     data: encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }], [recipient, 97n]), logIndex: 7, blockNumber: 900n, blockHash, transactionHash: mined?.hash, transactionIndex: 0, removed: false }
   mock.reader = {
@@ -31,11 +32,11 @@ function chain(mined: { hash: string; nonce: number; to?: string; input?: string
     readContract: async ({ functionName }: any) => ({ symbol: 'wZNN', name: 'Wrapped Zenon', decimals: 8, tokensInfo: [1n, 90n, true, true, true], isHalted: false, tss } as any)[functionName] ?? 12n,
     getTransaction: vi.fn(async (q: any) => {
       if (!mined || q.hash !== mined.hash) throw new TransactionNotFoundError({ hash: q.hash })
-      return { hash: mined.hash, from: account, to: mined.to ?? contract, input: mined.input ?? '0x1234', value: 0n, nonce: mined.nonce, blockNumber: 900n, blockHash }
+      return { hash: mined.hash, from, to: mined.to ?? contract, input: mined.input ?? '0x1234', value: 0n, nonce: mined.nonce, blockNumber: 900n, blockHash }
     }),
     getTransactionReceipt: vi.fn(async (q: any) => {
       if (!mined || q.hash !== mined.hash) throw new TransactionReceiptNotFoundError({ hash: q.hash })
-      return { transactionHash: mined.hash, from: account, to: mined.to ?? contract, status: mined.status ?? 'success', blockNumber: 900n, blockHash, logs: mined.to ? [] : [log] }
+      return { transactionHash: mined.hash, from, to: mined.to ?? contract, status: mined.status ?? 'success', blockNumber: 900n, blockHash, logs: unwraps ? [log] : [] }
     }),
     getTransactionCount: async ({ blockNumber = 1000n }: { blockNumber?: bigint }) => blockNumber >= 900n && mined ? 6 : 5,
     getBlock: async ({ blockNumber = 1000n }: { blockNumber?: bigint } = {}) => ({ hash: blockHash, timestamp: blockNumber * 12n, transactions: mined ? [{ hash: mined.hash, from: account, nonce: mined.nonce }] : [] }),
@@ -103,6 +104,26 @@ describe('the row of an unwrap its wallet replaced', () => {
     await x.refreshActivity()
     expect(x.operations.entries[0]).toMatchObject({ hash, state: 'submitted' })
     expect(x.activity.items[0]).toMatchObject({ sourceTx: hash, status: { state: 'signing' } }); expect(x.pendingCount()).toBe(1)
+  })
+})
+
+describe('the row of an unwrap the wallet changed', () => {
+  async function closed(mined: Parameters<typeof chain>[0]) {
+    chain(mined); const x = await sentUnwrap(), { reconcileEvm } = await import('../../src/state/reconcile.ts')
+    await x.refreshActivity(); const id = x.operations.entries[0].id
+    expect(x.activity.checks[id]).toBe('altered'); expect(x.activity.items[0]).toMatchObject({ status: { state: 'signing' } })
+    await x.reviewAlteredOperation(id, true, (o) => reconcileEvm(mock.reader, o)); await x.refreshActivity()
+    return x
+  }
+  it.each([{ status: 'success' }, { status: 'reverted' }])('ends when its receipt has no such unwrap: %o', async (how) => {
+    const x = await closed({ hash, nonce: 5, input: '0x9999', unwraps: false, ...how })
+    expect(x.activity.items[0]).toMatchObject({ status: { state: 'failed', label: 'Changed' } }); expect(x.pendingCount()).toBe(0)
+    expect(JSON.parse(localStorage.getItem('bridge.activity.v2')!)[0]).toMatchObject({ txHash: hash, outcome: 'altered' })
+  })
+  it('goes on when a relayer made that very unwrap for the account', async () => {
+    const x = await closed({ hash, nonce: 77, from: '0x' + '99'.repeat(20), to: '0x' + '88'.repeat(20), input: '0x9999', unwraps: true })
+    expect(x.activity.local[0]).toMatchObject({ logIndex: 7 }); expect(x.activity.local[0]).not.toHaveProperty('outcome')
+    expect(x.activity.items[0]).toMatchObject({ status: { state: 'signing' } }); expect(x.a.unwrapByHashAndLog).toHaveBeenLastCalledWith(hash, 7)
   })
 })
 

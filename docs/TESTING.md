@@ -35,8 +35,8 @@ themselves.
 | `publication-error.test.ts` | Wrapped wallet refusals and ambiguous/errors-with-hashes remain distinct |
 | `hashless-recovery.test.ts` | Explicit delayed review, repeated-intent refusal and persistent unknown evidence |
 | `reconcile.test.ts` | Original Zenon signature/fields and canonical EVM transaction/receipt evidence |
-| `replaced-sends.test.ts` | A sped-up, cancelled or dropped EVM send: held while it can land, settled only by the transaction that used its nonce, and the reviewed dismissal when none can be named |
-| `activity-rows.test.ts` | An unwrap's row follows the transaction that replaced it and ends when the send reverted or was cancelled; a history that changed while it was read asks for a refresh |
+| `replaced-sends.test.ts` | A sped-up, cancelled or dropped EVM send: held while it can land, settled only by the transaction that used its nonce, and the reviewed dismissal when none can be named; one the wallet changed, closed only on the user's word |
+| `activity-rows.test.ts` | An unwrap's row follows the transaction that replaced it and ends when the send reverted, was cancelled or was changed in the wallet; a history that changed while it was read asks for a refresh |
 | `lab-orchestrator.test.ts` | Exact original retries, shutdown ownership and canonical log identity |
 | `lab-publication.test.ts` | Receive source ownership and confirmed acknowledgement depth |
 | `lab-journal.test.ts` | Archived definite pre-publication rejections; transport/internal/unknown failures stay pending |

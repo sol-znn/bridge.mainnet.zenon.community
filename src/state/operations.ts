@@ -35,6 +35,8 @@ export interface Operation extends OperationIntent {
   nonce?: number
   /** The mined transaction that took the original's place: a speed-up, a cancel or another send. */
   replacedBy?: string
+  /** When the user saw that the wallet had put other details under this hash, and closed it. */
+  alteredAt?: number
 }
 export const UNKNOWN_REVIEW_DELAY_SECONDS = 60
 /** Longer than a private relay keeps trying, so one that is merely unlisted is not taken for dropped. */
@@ -72,8 +74,12 @@ function valid(value: unknown): value is Operation {
 
 const validNonce = (nonce: unknown): nonce is number => Number.isSafeInteger(nonce) && (nonce as number) >= 0
 
-/** `replaced` names what took the original's place; a landed call may name it too, when it was sped up. */
-function validReplacement(r: Pick<Operation, 'source' | 'state' | 'hash' | 'replacedBy'>): boolean {
+/**
+ * `replaced` names what took the original's place, or says when the user saw
+ * that the wallet had changed it. A landed call may name one too: a speed-up.
+ */
+function validReplacement(r: Pick<Operation, 'source' | 'state' | 'hash' | 'replacedBy' | 'alteredAt' | 'createdAt'>): boolean {
+  if (r.alteredAt !== undefined) return r.source === 'evm' && r.hash !== undefined && r.state === 'replaced' && r.replacedBy === undefined && Number.isSafeInteger(r.alteredAt) && r.alteredAt >= r.createdAt
   if (r.replacedBy === undefined) return r.state !== 'replaced'
   return r.source === 'evm' && r.hash !== undefined && ['confirmed', 'reverted', 'replaced'].includes(r.state) &&
     validHash('evm', r.replacedBy) && r.replacedBy.toLowerCase() !== r.hash.toLowerCase()
@@ -220,6 +226,16 @@ export async function reviewHashlessOperation(id: string, acknowledged: boolean)
   })
 }
 
+/** The EVM send with a known hash that a ticked review is about, as every tab has it by now. */
+function underReview(id: string, acknowledged: boolean): Operation {
+  if (!acknowledged) throw new Error('Tick the box first')
+  if (operations.error) throw new Error(operations.error)
+  mergeStored()
+  const record = operations.entries.find((r) => r.id === id)
+  if (!record?.hash || record.source !== 'evm' || !undecided(record)) throw new Error("This one can't be dismissed")
+  return record
+}
+
 /**
  * The same review for a send whose hash is known, when no replacement can be
  * named. `check` asks the network first: a send it still has, or whose nonce
@@ -227,11 +243,7 @@ export async function reviewHashlessOperation(id: string, acknowledged: boolean)
  */
 export async function reviewDroppedOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
   return whileNobodySends(async () => {
-    if (!acknowledged) throw new Error('Tick the box first')
-    if (operations.error) throw new Error(operations.error)
-    mergeStored()
-    const record = operations.entries.find((r) => r.id === id)
-    if (!record?.hash || record.source !== 'evm' || !undecided(record)) throw new Error("This one can't be dismissed")
+    const record = underReview(id, acknowledged)
     if (dismissed(record)) return
     if (Math.floor(Date.now() / 1000) - record.createdAt < DROPPED_REVIEW_DELAY_SECONDS) throw new Error('Too early. It may still land.')
     const outcome = await check(record)
@@ -240,6 +252,21 @@ export async function reviewDroppedOperation(id: string, acknowledged: boolean, 
     if (!droppable(outcome)) throw new Error('It may still land. Cancel it in your wallet first.')
     record.droppedAt = Math.max(Math.floor(Date.now() / 1000), (record.seenAt ?? 0) + 1)
     persist()
+  })
+}
+
+/**
+ * Closes a send whose wallet put other details under its hash, once the user
+ * has looked at it. Mined, that transaction has used up the wallet's request:
+ * what the page asked for never became one and can't any more. So nothing has
+ * to be waited for, and the same send may be made again, as after a cancel.
+ */
+export async function reviewAlteredOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
+  return whileNobodySends(async () => {
+    const record = underReview(id, acknowledged), outcome = await check(record)
+    if (!undecided(record)) return
+    if (outcome !== 'altered') throw new Error('Not confirmed yet. Check again later.')
+    updateOperation(id, { state: 'replaced', alteredAt: Math.max(Math.floor(Date.now() / 1000), record.createdAt) })
   })
 }
 
@@ -275,7 +302,7 @@ export function noteNonce(id: string, nonce: unknown) {
   try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
 }
 
-export function updateOperation(id: string, update: Pick<Operation, 'state'> & { hash?: string; reportedHashes?: string[]; replacedBy?: string }) {
+export function updateOperation(id: string, update: Pick<Operation, 'state'> & { hash?: string; reportedHashes?: string[]; replacedBy?: string; alteredAt?: number }) {
   const record = operations.entries.find((r) => r.id === id)
   if (!record) throw new Error('Send not found. Reload.')
   if (record.state === 'mismatch' && update.state !== 'mismatch') throw new Error('Mismatched wallet evidence requires independent review')

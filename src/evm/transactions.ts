@@ -22,7 +22,7 @@ export async function successfulReceipt(reader: PublicClient, chainId: number, h
     if (await reader.getChainId() !== chainId) throw new Error('Receipt reader is on a different network')
     if (operation) void learnNonce(reader, operation)
     const receipt = await reader.waitForTransactionReceipt({ hash, confirmations: Math.max(1, confirmations),
-      onReplaced: ({ replacedTransaction }) => { if (operation) noteNonce(operation.id, replacedTransaction.nonce) } })
+      onReplaced: ({ replacedTransaction: t }) => { if (operation && t.from.toLowerCase() === operation.account.toLowerCase()) noteNonce(operation.id, t.nonce) } })
     if (!operation) throw new Error('Original transaction intent is missing')
     const replaced = receipt.transactionHash.toLowerCase() !== hash.toLowerCase()
     const check = () => replaced ? reconcileReplacement(reader, operation, receipt.transactionHash, () => true, confirmations) : reconcileEvm(reader, operation, hash, () => true, confirmations)
@@ -32,6 +32,7 @@ export async function successfulReceipt(reader: PublicClient, chainId: number, h
       await new Promise((resolve) => setTimeout(resolve, 3000))
       outcome = await check()
     }
+    if (outcome === 'altered') throw new Error('Your wallet changed the details. Check Activity.')
     if (outcome !== 'resolved') throw new Error('Original receipt is not yet confirmed on the canonical chain')
     if (operation.state === 'replaced') throw new Error('Cancelled or replaced in your wallet')
     if (receipt.status !== 'success' || operation.state !== 'confirmed') {

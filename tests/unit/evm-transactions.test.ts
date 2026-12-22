@@ -47,6 +47,22 @@ describe('original EVM transaction and confirmation orchestration', () => {
   })
 })
 
+describe('a transaction the wallet changed', () => {
+  it('is said to be so and kept for the user to look at', async () => {
+    const x = await submitted()
+    x.reader.getTransaction.mockResolvedValue({ hash, from: account, to: contract, input: '0x9999', value: 0n, nonce: 5, blockNumber: 10n, blockHash })
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('changed the details')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'unknown' })
+  })
+  it('notes no nonce of a relayer\'s transaction that was replaced', async () => {
+    const x = await submitted()
+    x.reader.getTransaction.mockRejectedValue(new Error('gone'))
+    x.reader.waitForTransactionReceipt.mockImplementation(async ({ onReplaced }: any) => { onReplaced({ replacedTransaction: { from: contract, nonce: 77 } }); throw new Error('Timed out') })
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('Timed out')
+    expect(x.operations.entries[0].nonce).toBeUndefined()
+  })
+})
+
 // A wallet replaces a pending transaction by mining another one on its nonce.
 describe('a transaction the wallet replaced', () => {
   const other = '0x' + 'ee'.repeat(32), next = { chainId: 1, account, kind: 'fixture', payload: JSON.stringify({ to: contract, data: '0x5678', value: '0' }) }
@@ -65,7 +81,7 @@ describe('a transaction the wallet replaced', () => {
     const now = Math.floor(Date.now() / 1000)
     x.reader.getBlock.mockImplementation(async (q?: { blockNumber: bigint }) => ({ hash: blockHash, timestamp: BigInt(q ? now - 12 : now) }))
     x.reader.waitForTransactionReceipt.mockImplementation(async ({ onReplaced }: any) => {
-      onReplaced({ reason: 'fixture', replacedTransaction: { nonce: 7 }, transaction: {}, transactionReceipt: receipt })
+      onReplaced({ reason: 'fixture', replacedTransaction: { from: account, nonce: 7 }, transaction: {}, transactionReceipt: receipt })
       return receipt
     })
     return { ...x, landed: receipt }

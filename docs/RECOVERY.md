@@ -26,6 +26,10 @@ sequenceDiagram
       C-->>P: another transaction used its nonce
       Note over P: settled by that one, account free
     end
+    opt the wallet put other details under that hash
+      C-->>P: mined, but not what was asked
+      Note over P: Changed, held until you have looked at it
+    end
   else wallet declines
     W-->>P: rejected
     Note over P: resolved, nothing was sent
@@ -61,7 +65,9 @@ sequenceDiagram
    or another router. A different send is allowed. If the original hash turns
    up later, the hold comes back until that transaction is checked.
 5. If you sped it up or cancelled it in the wallet, see
-   [below](#when-the-wallet-replaced-it).
+   [below](#when-the-wallet-replaced-it). If you changed it there before
+   sending, such as an approval's amount, see
+   [further down](#when-the-wallet-changed-it).
 6. Do not send again to make up for an unknown outcome. Do not take a hash from
    a similar entry in an address's history: only the original wallet request's
    hash counts, or that of the transaction your wallet replaced it with.
@@ -71,7 +77,8 @@ sequenceDiagram
 | In wallet | `awaiting-wallet` | The wallet prompt is open | The wallet's reply |
 | No reply | `unknown` | The outcome is not known | Check with the hash, or Dismiss after a minute when there is none |
 | Sent | `submitted` | The hash is known, the receipt is not | Check, or proof that another transaction took its place |
-| Differs | `mismatch` | The wallet sent other details than the page asked for | Nothing in the page: wallet support and a maintainer |
+| Changed | as before | The transaction under that hash is mined, with other details than the page asked for | You, once you have looked at it |
+| Differs | `mismatch` | Syrius answered with another block than the page asked for | Nothing in the page: wallet support and a maintainer |
 
 Confirmed, reverted, declined and cancelled sends leave the list. An approval must also
 show the allowance, adding liquidity must show the LP balance rise, and an EVM
@@ -93,7 +100,7 @@ absence proves nothing, and one that is merely pending stays held.
 | Does anything else, a cancel included | Cancelled; the same send may be made again | `replaced` |
 
 Each keeps the original hash and names the new one (`replacedBy`). The account
-is free again. Activity shows the new hash under **Replaced in your wallet**
+is free again. Activity shows the new hash under **Changed in your wallet**
 for a week, and an unwrap's row moves to it.
 
 The page notes the original's nonce while the network still has the
@@ -113,6 +120,26 @@ is no new hash to paste, tick **My wallet shows it failed, cancelled or
 replaced** and press **Dismiss**, ten minutes after the send at the earliest.
 As with a send that has no hash, the record stays, the identical send stays
 held back, and the hold returns, in every tab, if the original turns up.
+
+## When the wallet changed it
+
+Some wallets let you edit an approval's amount before you sign, and a smart
+account may send through a relayer. The transaction then has the hash the
+wallet gave the page, but not the calldata, contract, amount or account the
+page asked for. While it is pending it is held like any other. Once it is
+mined, on a canonical block with two confirmations, Activity says **Your wallet
+sent different details** and links it.
+
+The page does not close such a send by itself, because what came of it is for
+you to see. Look at the transaction, tick **I checked what this transaction
+did** and press **Close**. There is nothing to wait for: a mined transaction
+has used up that wallet request, and what the page asked for never became one.
+That is also why the same send may be made again, which is the way on when an
+approval came out too low. The record is stored as `replaced` with the time you
+closed it (`alteredAt`).
+
+An unwrap's row then ends as **Changed**, unless the receipt holds that very
+unwrap, as a relayed one does: then it goes on.
 
 ## Another tab
 

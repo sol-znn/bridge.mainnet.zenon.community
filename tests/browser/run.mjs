@@ -251,6 +251,24 @@ try {
   assert.equal(await page.$('[data-testid="operation-recovery"]'), null)
   check('a replaced send names the transaction that took its place and holds nothing back')
   await clean()
+  await page.evaluate(() => {
+    const f = window.__fixture, sent = { from: f.evm.account, to: '0x'+'34'.repeat(20), data: '0x095ea7b302', value: '0x0' }
+    // What the wallet sent under the hash it gave, after the user had lowered the amount.
+    f.evmRequests.push({ method: 'eth_sendTransaction', params: [sent] })
+    localStorage.setItem('bridge.operations.v1', JSON.stringify([{ id: 'changed-fixture', source: 'evm', chainId: 1, account: f.evm.account, kind: 'approve',
+      payload: JSON.stringify({ to: sent.to, data: '0x095ea7b301', value: '0' }), state: 'unknown', hash: '0x'+'cd'.repeat(32), createdAt: Math.floor(Date.now()/1000)-30 }]))
+    f.restoreOperations(); location.hash = '#/activity'
+  })
+  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Your wallet sent different details'))
+  assert.deepEqual(await page.$eval('[data-testid="hashless-review-action"]', (e) => [e.disabled, e.textContent.trim()]), [true, 'Close'])
+  assert.equal(await page.$('[data-testid="operation-recovery"] input:not([type="checkbox"])'), null)
+  assert.equal(await page.evaluate(() => window.__fixture.operations.entries[0].state), 'unknown')
+  await page.click('[data-testid="hashless-review-ack"]'); await page.click('[data-testid="hashless-review-action"]')
+  await page.waitForSelector('[data-testid="operation-replaced"]')
+  assert.match(await page.$eval('[data-testid="operation-replaced"]', (e) => e.textContent), /Approval.*Changed/); assert.equal(await page.$('[data-testid="operation-recovery"]'), null)
+  assert.equal((await page.evaluate(() => JSON.parse(localStorage.getItem('bridge.operations.v1'))))[0].state, 'replaced')
+  check('a transaction the wallet changed is explained and closes only on the user\'s word')
+  await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))
     await page.waitForSelector('input[aria-label="wZNN amount"]')

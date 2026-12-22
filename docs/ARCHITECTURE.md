@@ -183,8 +183,10 @@ request stays blocked, as does the same recorded swap economic intent under a
 refreshed quote or different router. A later original hash restores the account
 pause until its exact evidence is reconciled. A send whose hash is known can be
 reviewed the same way only after ten minutes, once its network no longer has it
-and its nonce is used or was never seen. Mismatches cannot be reviewed. Time
-passing alone never changes readiness.
+and its nonce is used or was never seen. A send mined under its own hash with
+other details than were asked for is closed by the same kind of review, without
+the wait. Mismatches cannot be reviewed. Time passing alone never changes
+readiness.
 
 The chosen source chain, account, contract, amount, recipient, referral and calldata are captured before awaiting approval. Form controls stay frozen during the operation. Source and economic configuration are checked again before every wallet prompt, including a prompt delayed by the Syrius exclusive queue.
 
@@ -193,6 +195,8 @@ The chosen source chain, account, contract, amount, recipient, referral and call
 Only the original promise, the exact original hash or proof that another transaction took the original's nonce can resolve an unknown outcome. Zenon recovery verifies chosen fields, computed hash, signature, public key/account and confirmation. EVM recovery verifies the original transaction, receipt, canonical block, reader chain and two confirmations. These reads trust the chosen RPC; they are not a light-client finality proof. A mismatch requires independent review. No replacement is signed and no fuzzy history search is performed.
 
 A wallet's speed-up or cancel mines another transaction on the original's nonce. The nonce is noted from the original while the network still has it. The transaction that used it is looked up by sender and nonce where the RPC can, else by bisecting the account's transaction count back from the head, and must be mined by the same account, canonical, two confirmations deep and under at least twelve seconds of chain, which on BNB Chain is about 27 blocks. The same call counts as the original's outcome under the new hash; anything else ends the original as `replaced`. A used nonce alone, with no transaction named, never resolves anything: a lagging reader could be missing the original itself. An RPC that refuses to look a hash up has not said the network lacks it. A dismissed send and one seen again are both dated, so the later of the two holds in every tab. See [recovery](RECOVERY.md#when-the-wallet-replaced-it).
+
+A wallet can also put other details under the hash it returns: an approval's amount the user edited, or a smart account's call sent by a relayer. Mined, canonical and two confirmations deep, that request is over, but its effect is not what was asked, so the check only reports it and the user closes it after looking. The original details never became a transaction, so the identical request is allowed again. A relayer's nonce is never taken for the account's. See [recovery](RECOVERY.md#when-the-wallet-changed-it).
 
 ## Actions and completion
 
