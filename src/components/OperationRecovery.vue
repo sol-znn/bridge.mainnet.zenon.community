@@ -2,20 +2,23 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Download } from '@lucide/vue'
 import StatusChip from './StatusChip.vue'
-import { operations, reviewHashlessOperation, rawJournal, resetUnreadableJournal, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
+import { operations, dismissed, droppable, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
+import type { EvmOutcome } from '../state/reconcile.ts'
 import { api, node } from '../state/zenon.ts'
 import { readClient } from '../evm/client.ts'
 import { walletForReads } from '../state/evm.ts'
 import { nodeContext } from '../state/bridge.ts'
 import { refreshActivity } from '../state/activity.ts'
 import { toast, toastError } from '../state/toasts.ts'
-import { evmChain, zenonNetworkName } from '../config.ts'
+import { evmChain, evmTxUrl, zenonNetworkName } from '../config.ts'
+import { duration } from '../core/format.ts'
 import type { Tone } from '../core/status.ts'
 
 const unresolved = computed(() => operations.entries.filter((r) => ['awaiting-wallet', 'unknown', 'submitted', 'mismatch'].includes(r.state)))
 const hashes = ref<Record<string, string>>({})
 const busy = ref<Record<string, boolean>>({})
 const messages = ref<Record<string, string>>({})
+const outcomes = ref<Record<string, EvmOutcome>>({})
 const acknowledged = ref<Record<string, boolean>>({})
 const now = ref(Math.floor(Date.now() / 1000))
 let timer: ReturnType<typeof setInterval>
@@ -31,12 +34,33 @@ const STATE: Record<string, { tone: Tone; label: string }> = {
 }
 const kindOf = (o: Operation) => KIND[o.kind] ?? o.kind
 const chainOf = (o: Operation) => (o.source === 'zenon' ? `${zenonNetworkName(o.chainId)} ${o.chainId}` : evmChain(o.chainId).name)
-const canReview = (o: Operation) => o.state === 'unknown' && !o.hash && !o.reportedHashes?.length && !o.reviewedAt
+// A send the wallet replaced went on under another hash, or ended there. Said
+// for a week, because the wallet's own history is where people look first.
+const replaced = computed(() => operations.entries.filter((r) => r.replacedBy && now.value - r.createdAt < 7 * 86_400).reverse())
+const ENDED: Record<string, { tone: Tone; label: string }> = {
+  confirmed: { tone: 'ok', label: 'Sped up' },
+  reverted: { tone: 'danger', label: 'Reverted' },
+  replaced: { tone: 'dim', label: 'Cancelled' },
+}
+const FOUND: Record<Exclude<EvmOutcome, 'resolved'>, string> = {
+  pending: 'Not confirmed yet. Check again later.',
+  open: 'The network dropped it, but it can still land. Cancel it in your wallet.',
+  displaced: 'Another transaction took its place. Paste that hash.',
+  missing: "The network doesn't have it. Paste the new hash if your wallet shows one.",
+  unsure: "This RPC can't say. Connect the wallet you sent it with and check again.",
+}
+const reader = (o: Operation) => readClient(o.chainId, walletForReads())
+const canReview = (o: Operation) => !dismissed(o) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && droppable(outcomes.value[o.id]) : o.state === 'unknown')
+const reviewIn = (o: Operation) => o.createdAt + (o.hash ? DROPPED_REVIEW_DELAY_SECONDS : UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
 
 async function review(operation: Operation) {
   busy.value[operation.id] = true
   try {
-    await reviewHashlessOperation(operation.id, acknowledged.value[operation.id] === true)
+    const sure = acknowledged.value[operation.id] === true
+    if (operation.hash) {
+      const { reconcileEvm } = await import('../state/reconcile.ts')
+      await reviewDroppedOperation(operation.id, sure, (o) => reconcileEvm(reader(o), o))
+    } else await reviewHashlessOperation(operation.id, sure)
     messages.value[operation.id] = 'Dismissed. The same send stays blocked.'
   } catch (error) { toastError(error) }
   finally { busy.value[operation.id] = false }
@@ -46,16 +70,19 @@ async function reconcile(operation: Operation) {
   const current = () => context === nodeContext() && a === api.value
   busy.value[operation.id] = true
   try {
-    const { reconcileEvm, reconcileZenon } = await import('../state/reconcile.ts')
-    const hash = operation.hash ?? hashes.value[operation.id]?.trim()
+    const { reconcileEvm, reconcileReplacement, reconcileZenon } = await import('../state/reconcile.ts')
+    const typed = hashes.value[operation.id]?.trim(), hash = operation.hash ?? typed
     if (operation.state === 'mismatch') throw new Error('Wallet sent different details. Contact wallet support.')
     if (operation.source === 'zenon') {
       if (operation.chainId !== node.chainId || node.conn !== 'open') throw new Error('Connect to the Zenon network it was sent on')
       const resolved = await reconcileZenon(a, operation, hash, current)
       messages.value[operation.id] = resolved ? 'Confirmed' : 'Not confirmed yet. Check again later.'
     } else {
-      const resolved = await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, hash, current)
-      messages.value[operation.id] = resolved ? 'Confirmed' : 'Not confirmed yet. Check again later.'
+      const outcome = operation.hash && typed
+        ? await reconcileReplacement(reader(operation), operation, typed, current)
+        : await reconcileEvm(reader(operation), operation, hash, current)
+      outcomes.value[operation.id] = outcome
+      messages.value[operation.id] = outcome === 'resolved' ? 'Confirmed' : FOUND[outcome]
     }
     await refreshActivity()
   } catch (error) { toastError(error) }
@@ -93,19 +120,31 @@ function exportAndReset() {
         <StatusChip v-bind="STATE[operation.state] ?? { tone: 'dim', label: operation.state }" />
       </div>
       <code v-if="operation.hash" class="break-all text-xs text-soft">{{ operation.hash }}</code>
-      <label v-else-if="operation.state !== 'mismatch'" class="grid gap-1 text-sm"><span class="text-dim">Transaction hash, if your wallet shows one</span><input v-model="hashes[operation.id]" class="field mono text-xs" autocomplete="off" spellcheck="false" :disabled="operation.state === 'awaiting-wallet' || busy[operation.id]" /></label>
+      <label v-if="operation.state !== 'mismatch' && (!operation.hash || operation.source === 'evm')" class="grid gap-1 text-sm"><span class="text-dim">{{ operation.hash ? 'New hash, if you sped it up or cancelled it' : 'Transaction hash, if your wallet shows one' }}</span><input v-model="hashes[operation.id]" class="field mono text-xs" autocomplete="off" spellcheck="false" :disabled="operation.state === 'awaiting-wallet' || busy[operation.id]" /></label>
       <div class="flex flex-wrap gap-2">
         <button v-if="operation.state !== 'mismatch'" class="btn btn-sm" :disabled="operation.state === 'awaiting-wallet' || busy[operation.id]" @click="reconcile(operation)">{{ busy[operation.id] ? 'Checking' : 'Check' }}</button>
       </div>
       <p v-if="operation.state === 'mismatch'" class="text-sm text-danger">Wallet sent different details. Contact wallet support.</p>
       <div v-if="canReview(operation)" class="grid gap-2 text-sm" data-testid="hashless-review">
-        <label class="flex items-start gap-2"><input v-model="acknowledged[operation.id]" type="checkbox" :disabled="busy[operation.id]" data-testid="hashless-review-ack" class="mt-0.5 accent-[var(--znn)]" /><span>Not in my wallet's pending or history</span></label>
-        <button class="btn btn-sm justify-self-start" data-testid="hashless-review-action" :disabled="!acknowledged[operation.id] || busy[operation.id] || now - operation.createdAt < UNKNOWN_REVIEW_DELAY_SECONDS" @click="review(operation)">
-          {{ now - operation.createdAt < UNKNOWN_REVIEW_DELAY_SECONDS ? `Dismiss in ${UNKNOWN_REVIEW_DELAY_SECONDS - (now - operation.createdAt)}s` : 'Dismiss' }}
+        <label class="flex items-start gap-2"><input v-model="acknowledged[operation.id]" type="checkbox" :disabled="busy[operation.id]" data-testid="hashless-review-ack" class="mt-0.5 accent-[var(--znn)]" /><span>{{ operation.hash ? 'My wallet shows it failed, cancelled or replaced' : "Not in my wallet's pending or history" }}</span></label>
+        <button class="btn btn-sm justify-self-start" data-testid="hashless-review-action" :disabled="!acknowledged[operation.id] || busy[operation.id] || reviewIn(operation) > 0" @click="review(operation)">
+          {{ reviewIn(operation) > 0 ? `Dismiss in ${duration(reviewIn(operation))}` : 'Dismiss' }}
         </button>
       </div>
-      <p v-if="operation.reviewedAt && operation.state === 'unknown' && !operation.hash && !messages[operation.id]" class="text-sm text-soft">Dismissed. The same send stays blocked.</p>
+      <p v-if="dismissed(operation) && !messages[operation.id]" class="text-sm text-soft">Dismissed. The same send stays blocked.</p>
       <p v-if="messages[operation.id]" class="text-sm text-soft" role="status">{{ messages[operation.id] }}</p>
+    </div>
+  </section>
+  <section v-if="replaced.length" class="panel p-4" aria-label="Replaced sends" data-testid="operation-replaced">
+    <h2 class="font-semibold">Replaced in your wallet</h2>
+    <div v-for="operation in replaced" :key="operation.id" class="mt-3 grid min-w-0 gap-2 border-t border-line pt-3">
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <span class="font-medium">{{ kindOf(operation) }}</span>
+        <span class="text-dim">{{ chainOf(operation) }}</span>
+        <StatusChip v-bind="ENDED[operation.state]" />
+      </div>
+      <a v-if="evmTxUrl(operation.chainId, operation.replacedBy!)" :href="evmTxUrl(operation.chainId, operation.replacedBy!)" target="_blank" rel="noopener" class="mono break-all text-xs text-soft hover:text-fg">{{ operation.replacedBy }}</a>
+      <code v-else class="break-all text-xs text-soft">{{ operation.replacedBy }}</code>
     </div>
   </section>
 </template>

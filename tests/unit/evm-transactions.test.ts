@@ -46,3 +46,73 @@ describe('original EVM transaction and confirmation orchestration', () => {
     expect(x.operations.entries[0]).toMatchObject({ hash, state: 'reverted' }); expect(x.send).toHaveBeenCalledTimes(1)
   })
 })
+
+// A wallet replaces a pending transaction by mining another one on its nonce.
+describe('a transaction the wallet replaced', () => {
+  const other = '0x' + 'ee'.repeat(32), next = { chainId: 1, account, kind: 'fixture', payload: JSON.stringify({ to: contract, data: '0x5678', value: '0' }) }
+  async function replaced(change: object = {}, status = 'success', nonce = 7) {
+    const x = await submitted()
+    const { TransactionNotFoundError, TransactionReceiptNotFoundError } = await import('viem')
+    const receipt = { ...x.receipt, transactionHash: other, status, to: (change as { to?: string }).to ?? contract }
+    x.reader.getTransaction.mockImplementation(async ({ hash: asked }: { hash: string }) => {
+      if (asked === hash) throw new TransactionNotFoundError({ hash: hash as `0x${string}` })
+      return { hash: other, from: account, to: contract, input: '0x1234', value: 0n, nonce, blockNumber: 10n, blockHash, ...change }
+    })
+    x.reader.getTransactionReceipt.mockImplementation(async ({ hash: asked }: { hash: string }) => {
+      if (asked === hash) throw new TransactionReceiptNotFoundError({ hash: hash as `0x${string}` })
+      return receipt
+    })
+    const now = Math.floor(Date.now() / 1000)
+    x.reader.getBlock.mockImplementation(async (q?: { blockNumber: bigint }) => ({ hash: blockHash, timestamp: BigInt(q ? now - 12 : now) }))
+    x.reader.waitForTransactionReceipt.mockImplementation(async ({ onReplaced }: any) => {
+      onReplaced({ reason: 'fixture', replacedTransaction: { nonce: 7 }, transaction: {}, transactionReceipt: receipt })
+      return receipt
+    })
+    return { ...x, landed: receipt }
+  }
+  it('follows a sped-up call to the receipt it landed with and frees the account', async () => {
+    const x = await replaced()
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).resolves.toEqual(x.landed)
+    expect(x.operations.entries[0]).toMatchObject({ hash, nonce: 7, state: 'confirmed', replacedBy: other })
+    expect(x.beginOperation({ ...next, source: 'evm' }).state).toBe('awaiting-wallet')
+  })
+  it('waits on for a replacement that is not deep enough where blocks are fast', async () => {
+    const x = await replaced(), start = Math.floor(Date.now() / 1000)
+    vi.useFakeTimers(); vi.setSystemTime(start * 1000)
+    try {
+      // Mined just now; two blocks later is under a second on BNB Chain.
+      x.reader.getBlock.mockImplementation(async (q?: { blockNumber: bigint }) => ({ hash: blockHash, timestamp: BigInt(q ? start : Math.floor(Date.now() / 1000)) }))
+      const receipt = x.successfulReceipt(x.reader, 1, hash as `0x${string}`)
+      await vi.advanceTimersByTimeAsync(9_000); expect(x.operations.entries[0].state).toBe('submitted')
+      await vi.advanceTimersByTimeAsync(3_001); await expect(receipt).resolves.toEqual(x.landed); expect(x.operations.entries[0].state).toBe('confirmed')
+    } finally { vi.useRealTimers() }
+  })
+  it('ends a cancelled send and allows the same one again, also after a reload', async () => {
+    const x = await replaced({ to: account, input: '0x' })
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('Cancelled')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'replaced', replacedBy: other })
+    x.restoreOperations()
+    expect(x.operations.error).toBe('')
+    expect(x.beginOperation({ source: 'evm', chainId: 1, account, kind: 'fixture', payload: JSON.stringify({ to: contract, data: '0x1234', value: '0' }) }).state).toBe('awaiting-wallet')
+  })
+  it('reports a sped-up call that reverted as reverted', async () => {
+    const x = await replaced({}, 'reverted')
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('reverted')
+    expect(x.operations.entries[0]).toMatchObject({ state: 'reverted', replacedBy: other })
+  })
+  it('keeps the original held when the other transaction used another nonce', async () => {
+    const x = await replaced({}, 'success', 8)
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('different send')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'unknown' })
+    expect(() => x.beginOperation({ ...next, source: 'evm' })).toThrow('unconfirmed')
+  })
+  it('notes the nonce while the network still has the transaction', async () => {
+    const x = await submitted()
+    x.reader.getTransaction.mockResolvedValue({ hash, from: account, to: contract, input: '0x1234', value: 0n, nonce: 41, blockNumber: null, blockHash: null })
+    x.reader.waitForTransactionReceipt.mockRejectedValue(new Error('Timed out'))
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('Timed out')
+    expect(x.operations.entries[0]).toMatchObject({ state: 'unknown', nonce: 41 })
+    x.restoreOperations()
+    expect(x.operations.entries[0]).toMatchObject({ state: 'unknown', nonce: 41 })
+  })
+})

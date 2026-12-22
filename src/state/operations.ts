@@ -6,9 +6,10 @@ import { isAddress, isUserAddress, isZts } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { NotSubmittedError } from '../core/errors.ts'
 import { publicationFailure } from '../core/publication-error.ts'
+import type { EvmOutcome } from './reconcile.ts'
 
 const KEY = 'bridge.operations.v1'
-export type OperationState = 'awaiting-wallet' | 'unknown' | 'submitted' | 'confirmed' | 'reverted' | 'rejected' | 'mismatch'
+export type OperationState = 'awaiting-wallet' | 'unknown' | 'submitted' | 'confirmed' | 'reverted' | 'rejected' | 'mismatch' | 'replaced'
 export interface OperationIntent {
   source: 'zenon' | 'evm'
   chainId: number
@@ -26,10 +27,20 @@ export interface Operation extends OperationIntent {
   reportedHashes?: string[]
   /** Explicit user review allows different requests; it never resolves this one. */
   reviewedAt?: number
+  /** The same review of a send whose hash is known but whose network no longer has it. */
+  droppedAt?: number
+  /** When the network had it after all. The later of the two decides, whichever tab wrote it. */
+  seenAt?: number
+  /** The original's EVM nonce, noted while the network still had the transaction. */
+  nonce?: number
+  /** The mined transaction that took the original's place: a speed-up, a cancel or another send. */
+  replacedBy?: string
 }
 export const UNKNOWN_REVIEW_DELAY_SECONDS = 60
-const states = ['awaiting-wallet', 'unknown', 'submitted', 'confirmed', 'reverted', 'rejected', 'mismatch']
-const terminal = (state: OperationState) => ['confirmed', 'reverted', 'rejected'].includes(state)
+/** Longer than a private relay keeps trying, so one that is merely unlisted is not taken for dropped. */
+export const DROPPED_REVIEW_DELAY_SECONDS = 600
+const states = ['awaiting-wallet', 'unknown', 'submitted', 'confirmed', 'reverted', 'rejected', 'mismatch', 'replaced']
+const terminal = (state: OperationState) => ['confirmed', 'reverted', 'rejected', 'replaced'].includes(state)
 export const operations = reactive({ entries: [] as Operation[], error: '' })
 
 function validPayload(intent: OperationIntent): boolean {
@@ -53,7 +64,19 @@ function valid(value: unknown): value is Operation {
     typeof r.kind === 'string' && r.kind.length <= 64 && typeof r.payload === 'string' && r.payload.length <= 32_768 &&
     Number.isSafeInteger(r.createdAt) && r.createdAt >= 0 && states.includes(r.state) && validPayload(r) && (r.hash === undefined || validHash(r.source, r.hash)) &&
     (r.reviewedAt === undefined || Number.isSafeInteger(r.reviewedAt) && r.reviewedAt >= r.createdAt + UNKNOWN_REVIEW_DELAY_SECONDS) &&
+    (r.droppedAt === undefined || r.source === 'evm' && r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= r.createdAt + DROPPED_REVIEW_DELAY_SECONDS) &&
+    (r.seenAt === undefined || r.droppedAt !== undefined && Number.isSafeInteger(r.seenAt) && r.seenAt >= r.createdAt) &&
+    (r.nonce === undefined || r.source === 'evm' && r.hash !== undefined && validNonce(r.nonce)) && validReplacement(r) &&
     (r.reportedHashes === undefined || r.state === 'mismatch' && Array.isArray(r.reportedHashes) && r.reportedHashes.length > 0 && r.reportedHashes.length <= 8 && r.reportedHashes.every((hash: unknown) => validHash(r.source, hash)) && (r.hash === undefined || r.reportedHashes.length === 1 && r.reportedHashes[0].toLowerCase() === r.hash.toLowerCase()))
+}
+
+const validNonce = (nonce: unknown): nonce is number => Number.isSafeInteger(nonce) && (nonce as number) >= 0
+
+/** `replaced` names what took the original's place; a landed call may name it too, when it was sped up. */
+function validReplacement(r: Pick<Operation, 'source' | 'state' | 'hash' | 'replacedBy'>): boolean {
+  if (r.replacedBy === undefined) return r.state !== 'replaced'
+  return r.source === 'evm' && r.hash !== undefined && ['confirmed', 'reverted', 'replaced'].includes(r.state) &&
+    validHash('evm', r.replacedBy) && r.replacedBy.toLowerCase() !== r.hash.toLowerCase()
 }
 
 export function validHash(source: OperationIntent['source'], hash: unknown): hash is string {
@@ -114,6 +137,8 @@ function mergeStored() {
       if (!local.hash && stored.hash) local.hash = stored.hash
       if (!local.reportedHashes && stored.reportedHashes) local.reportedHashes = [...stored.reportedHashes]
       if (local.reviewedAt === undefined && stored.reviewedAt !== undefined) local.reviewedAt = stored.reviewedAt
+      if (local.nonce === undefined && stored.nonce !== undefined) local.nonce = stored.nonce
+      for (const at of ['droppedAt', 'seenAt'] as const) if ((stored[at] ?? 0) > (local[at] ?? 0)) local[at] = stored[at]
       if (stored.state === 'mismatch' || terminal(stored.state)) Object.assign(local, stored)
       // The Syrius app answers in whichever tab its callback opens; the tab
       // that asked learns the hash from storage. An unknown that already had
@@ -153,17 +178,35 @@ function sameRequest(previous: OperationIntent, next: OperationIntent): boolean 
   return false
 }
 
-function reviewedHashless(record: Operation): boolean {
-  return record.state === 'unknown' && !record.hash && !record.reportedHashes?.length && record.reviewedAt !== undefined
+/** Neither settled nor waiting for a wallet: only what happened to it is unknown. */
+const undecided = (record: Operation) => (record.state === 'unknown' || record.state === 'submitted') && !record.reportedHashes?.length
+
+/** The user looked, and nothing shows it can still land: other requests may go on. */
+export function dismissed(record: Operation): boolean {
+  if (record.hash) return undecided(record) && (record.droppedAt ?? 0) > (record.seenAt ?? 0)
+  return record.state === 'unknown' && !record.reportedHashes?.length && record.reviewedAt !== undefined
 }
+
+/** A check that leaves nothing to wait for: the network lacks the send, and its nonce is used or was never seen. */
+export const droppable = (outcome: EvmOutcome | undefined) => outcome === 'displaced' || outcome === 'missing'
 
 export function unresolvedOperation(source: OperationIntent['source'], chainId: number, account: string, intent?: OperationIntent): Operation | undefined {
   return operations.entries.find((r) => r.source === source && r.chainId === chainId && r.account.toLowerCase() === account.toLowerCase() &&
-    !terminal(r.state) && (!reviewedHashless(r) || intent && sameRequest(r, intent)))
+    !terminal(r.state) && (!dismissed(r) || intent && sameRequest(r, intent)))
+}
+
+/** Nothing is reviewed while a tab still holds the wallet prompt the review is about. */
+async function whileNobodySends(review: () => void | Promise<void>): Promise<void> {
+  if (typeof window === 'undefined') return review()
+  if (!navigator.locks) throw new Error("This browser can't sign. Use HTTPS or another browser.")
+  return navigator.locks.request('bridge.publication-journal', { ifAvailable: true }, async (lock) => {
+    if (!lock) throw new Error('Another tab is sending. Close its wallet prompt first.')
+    await review()
+  })
 }
 
 export async function reviewHashlessOperation(id: string, acknowledged: boolean): Promise<void> {
-  const review = () => {
+  return whileNobodySends(() => {
     if (!acknowledged) throw new Error('Tick the box first')
     if (operations.error) throw new Error(operations.error)
     mergeStored()
@@ -174,12 +217,29 @@ export async function reviewHashlessOperation(id: string, acknowledged: boolean)
     if (now - record.createdAt < UNKNOWN_REVIEW_DELAY_SECONDS) throw new Error('Wait a minute, then check your wallet again')
     record.reviewedAt = now
     persist()
-  }
-  if (typeof window === 'undefined') return review()
-  if (!navigator.locks) throw new Error("This browser can't sign. Use HTTPS or another browser.")
-  return navigator.locks.request('bridge.publication-journal', { ifAvailable: true }, (lock) => {
-    if (!lock) throw new Error('Another tab is sending. Close its wallet prompt first.')
-    review()
+  })
+}
+
+/**
+ * The same review for a send whose hash is known, when no replacement can be
+ * named. `check` asks the network first: a send it still has, or whose nonce
+ * is still free, may land and stays held whatever the user ticks.
+ */
+export async function reviewDroppedOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
+  return whileNobodySends(async () => {
+    if (!acknowledged) throw new Error('Tick the box first')
+    if (operations.error) throw new Error(operations.error)
+    mergeStored()
+    const record = operations.entries.find((r) => r.id === id)
+    if (!record?.hash || record.source !== 'evm' || !undecided(record)) throw new Error("This one can't be dismissed")
+    if (dismissed(record)) return
+    if (Math.floor(Date.now() / 1000) - record.createdAt < DROPPED_REVIEW_DELAY_SECONDS) throw new Error('Too early. It may still land.')
+    const outcome = await check(record)
+    // Asking may have found its outcome instead.
+    if (!undecided(record)) return
+    if (!droppable(outcome)) throw new Error('It may still land. Cancel it in your wallet first.')
+    record.droppedAt = Math.max(Math.floor(Date.now() / 1000), (record.seenAt ?? 0) + 1)
+    persist()
   })
 }
 
@@ -195,18 +255,39 @@ export function beginOperation(intent: OperationIntent): Operation {
   return entry
 }
 
-export function updateOperation(id: string, update: Pick<Operation, 'state'> & { hash?: string; reportedHashes?: string[] }) {
+/** The network has a dismissed send after all, so it holds its account again. */
+export function noteSeen(id: string) {
+  const record = operations.entries.find((r) => r.id === id)
+  if (!record || !dismissed(record)) return
+  record.seenAt = Math.max(Math.floor(Date.now() / 1000), record.droppedAt!)
+  try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
+}
+
+/** Another record of this journal is that very transaction. */
+export const heldByAnother = (operation: Operation, hash: string) => operations.entries.some((r) => r.id !== operation.id && r.source === operation.source &&
+  r.chainId === operation.chainId && [r.hash, r.replacedBy].some((h) => h?.toLowerCase() === hash.toLowerCase()))
+
+/** A dropped transaction can't be looked up by its hash later, so its nonce is kept from when it could. */
+export function noteNonce(id: string, nonce: unknown) {
+  const record = operations.entries.find((r) => r.id === id)
+  if (!record?.hash || record.source !== 'evm' || record.nonce !== undefined || terminal(record.state) || !validNonce(nonce)) return
+  record.nonce = nonce
+  try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
+}
+
+export function updateOperation(id: string, update: Pick<Operation, 'state'> & { hash?: string; reportedHashes?: string[]; replacedBy?: string }) {
   const record = operations.entries.find((r) => r.id === id)
   if (!record) throw new Error('Send not found. Reload.')
   if (record.state === 'mismatch' && update.state !== 'mismatch') throw new Error('Mismatched wallet evidence requires independent review')
   if (terminal(record.state) && update.state !== record.state) throw new Error('Already resolved')
   if (['submitted', 'confirmed', 'reverted'].includes(update.state) && !update.hash && !record.hash) throw new Error('Paste the hash from your wallet')
+  if (!validReplacement({ ...record, ...update })) throw new Error('Name the transaction that took its place')
   if (update.hash && (!validHash(record.source, update.hash) || record.hash && record.hash.toLowerCase() !== update.hash.toLowerCase())) throw new Error('That hash is for a different send')
   if (Object.hasOwn(update, 'reportedHashes') && record.reportedHashes && JSON.stringify(record.reportedHashes) !== JSON.stringify(update.reportedHashes)) throw new Error('Reported transaction evidence cannot be replaced')
   if (update.reportedHashes && (update.state !== 'mismatch' || !update.reportedHashes.length || update.reportedHashes.length > 8 || !update.reportedHashes.every((hash) => validHash(record.source, hash)))) throw new Error('Invalid reported transaction evidence')
   const reports = update.reportedHashes ?? record.reportedHashes
   if (update.hash && reports && (reports.length !== 1 || reports[0].toLowerCase() !== update.hash.toLowerCase())) throw new Error('Conflicting reported hashes require independent review')
-  Object.assign(record, update, update.hash ? { hash: update.hash.toLowerCase() } : {})
+  Object.assign(record, update, update.hash ? { hash: update.hash.toLowerCase() } : {}, update.replacedBy ? { replacedBy: update.replacedBy.toLowerCase() } : {})
   try { persist() } catch { /* retain exact result in memory and stop subsequent writes */ }
 }
 

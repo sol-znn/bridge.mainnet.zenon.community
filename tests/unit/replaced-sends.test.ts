@@ -1,0 +1,293 @@
+// A send whose transaction the wallet replaced after the page stopped waiting:
+// what the chain has to show before the account is free again.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TransactionNotFoundError, TransactionReceiptNotFoundError } from 'viem'
+
+const account = '0x' + '12'.repeat(20), contract = '0x' + '34'.repeat(20)
+const hash = '0x' + 'ab'.repeat(32), other = '0x' + 'ee'.repeat(32)
+const intent = { source: 'evm' as const, chainId: 1, account, kind: 'unwrap', payload: JSON.stringify({ to: contract, data: '0x1234', value: '0' }) }
+const different = { ...intent, payload: JSON.stringify({ to: contract, data: '0x5678', value: '0' }) }
+const blockHash = (n: bigint) => '0x' + n.toString(16).padStart(64, '0')
+let storage: Map<string, string>
+beforeEach(() => {
+  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-01T00:00:00Z'))
+  storage = new Map()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k) })
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+interface Tx { hash: string; nonce: number; at: bigint | null; to?: string; input?: string; status?: string; from?: string }
+/** A chain at `head` whose account has mined the given transactions, in nonce order. */
+function chain(head: bigint, txs: Tx[], keeps = 10_000n, blockSeconds = 12) {
+  const full = (t: Tx) => ({ hash: t.hash, from: t.from ?? account, to: t.to ?? contract, input: t.input ?? '0x1234', value: 0n, nonce: t.nonce, blockNumber: t.at, blockHash: t.at === null ? null : blockHash(t.at) })
+  // Its head is now.
+  const state = { head, txs, startedAt: Math.floor(Date.now() / 1000) - Number(head) * blockSeconds }
+  const reader = {
+    getChainId: vi.fn(async () => 1), getBlockNumber: vi.fn(async () => state.head),
+    getTransaction: vi.fn(async (q: { hash?: string; sender?: string }) => {
+      if (q.sender) throw new Error('the method eth_getTransactionBySenderAndNonce does not exist')
+      const t = state.txs.find((x) => x.hash === q.hash)
+      if (!t) throw new TransactionNotFoundError({ hash: q.hash as `0x${string}` })
+      return full(t)
+    }),
+    getTransactionReceipt: vi.fn(async ({ hash: asked }: { hash: string }) => {
+      const t = state.txs.find((x) => x.hash === asked && x.at !== null)
+      if (!t) throw new TransactionReceiptNotFoundError({ hash: asked as `0x${string}` })
+      return { transactionHash: t.hash, from: t.from ?? account, to: t.to ?? contract, status: t.status ?? 'success', blockNumber: t.at, blockHash: blockHash(t.at!) }
+    }),
+    getTransactionCount: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => {
+      const at = blockNumber ?? state.head
+      if (state.head - at > keeps) throw new Error('Archive requests require a personal token')
+      return 5 + state.txs.filter((t) => (t.from ?? account) === account && t.at !== null && t.at <= at).length
+    }),
+    getBlock: vi.fn(async ({ blockNumber = state.head, includeTransactions }: { blockNumber?: bigint; includeTransactions?: boolean } = {}) =>
+      ({ hash: blockHash(blockNumber), timestamp: BigInt(Math.floor(state.startedAt + Number(blockNumber) * blockSeconds)), transactions: includeTransactions ? state.txs.filter((t) => t.at === blockNumber).map(full) : [] })),
+  }
+  return { reader: reader as any, state }
+}
+/** A send the page lost track of, with the nonce it had seen or none. */
+async function lost(nonce?: number) {
+  const journal = await import('../../src/state/operations.ts'), { reconcileEvm, reconcileReplacement } = await import('../../src/state/reconcile.ts')
+  await journal.journalSubmission(intent, () => {}, async () => hash)
+  const operation = journal.operations.entries[0]
+  journal.updateOperation(operation.id, { state: 'unknown' })
+  if (nonce !== undefined) journal.noteNonce(operation.id, nonce)
+  const held = () => { try { journal.unresolvedOperation('evm', 1, account, different); return !!journal.unresolvedOperation('evm', 1, account, different) } catch { return true } }
+  return { ...journal, reconcileEvm, reconcileReplacement, operation, held }
+}
+const cancel: Tx = { hash: other, nonce: 5, at: 900n, to: account, input: '0x' }
+
+describe('proof that a replaced original can never land', () => {
+  it('holds an original the network still has, and notes its nonce', async () => {
+    const x = await lost(), { reader } = chain(1000n, [{ hash, nonce: 5, at: null }])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending')
+    expect(x.operation).toMatchObject({ state: 'unknown', nonce: 5 }); expect(x.held()).toBe(true)
+  })
+  it('waits for two confirmations of the original itself', async () => {
+    const x = await lost(), { reader, state } = chain(1000n, [{ hash, nonce: 5, at: 1000n }])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending'); expect(x.held()).toBe(true)
+    state.head = 1001n; expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved'); expect(x.operation.state).toBe('confirmed')
+  })
+  it('holds an original the network dropped while its nonce is still free', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('open')
+    expect(x.operation.state).toBe('unknown'); expect(x.held()).toBe(true)
+  })
+  it('finds the transaction that used the nonce and frees the account', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [cancel, { hash: '0x' + '77'.repeat(32), nonce: 6, at: 950n }])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved')
+    expect(x.operation).toMatchObject({ hash, state: 'replaced', replacedBy: other }); expect(x.held()).toBe(false)
+    // Asked near the head first, not from genesis.
+    expect(reader.getTransactionCount.mock.calls.length).toBeLessThan(20)
+  })
+  it('counts a sped-up call as landed, or reverted when it was', async () => {
+    for (const status of ['success', 'reverted']) {
+      const x = await lost(5), { reader } = chain(1000n, [{ hash: other, nonce: 5, at: 998n, status }])
+      expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved')
+      expect(x.operation).toMatchObject({ state: status === 'success' ? 'confirmed' : 'reverted', replacedBy: other })
+      storage.clear(); vi.resetModules()
+    }
+  })
+  it('waits for the replacement to be deep enough on the canonical chain', async () => {
+    const x = await lost(5), { reader, state } = chain(900n, [cancel])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending'); expect(x.held()).toBe(true)
+    state.head = 901n
+    const block = reader.getBlock.getMockImplementation()
+    reader.getBlock.mockImplementation(async (q: any) => ({ ...await block(q), hash: q?.includeTransactions ? blockHash(900n) : blockHash(1n) }))
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending'); expect(x.held()).toBe(true)
+    reader.getBlock.mockImplementation(block)
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved')
+  })
+  it('waits twelve seconds of chain where two blocks are one second', async () => {
+    // BNB Chain: 0.45 seconds per block. A cancel that is reorganised away would let the original land.
+    const x = await lost(5), { reader, state } = chain(1000n, [{ ...cancel, at: 998n }], 10_000n, 0.45)
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending'); expect(x.held()).toBe(true)
+    state.head = 1024n; expect(await x.reconcileEvm(reader, x.operation)).toBe('pending')
+    state.head = 1026n; expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved'); expect(x.held()).toBe(false)
+  })
+  it('takes nothing from a reader on another chain, before or after', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [cancel])
+    reader.getChainId.mockResolvedValue(56)
+    await expect(x.reconcileEvm(reader, x.operation)).rejects.toThrow('different send')
+    // The wallet changed networks while the replacement was being verified.
+    const answers = [1, 1]; reader.getChainId.mockImplementation(async () => answers.shift() ?? 56)
+    await expect(x.reconcileEvm(reader, x.operation)).rejects.toThrow('network changed')
+    expect(x.operation.state).toBe('unknown'); expect(x.held()).toBe(true)
+  })
+  it('asks for the hash when the reader no longer keeps the state to find it', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [cancel], 10n)
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('displaced'); expect(x.held()).toBe(true)
+    expect(await x.reconcileReplacement(reader, x.operation, other)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other }); expect(x.held()).toBe(false)
+  })
+  it('refuses a transaction of another account or nonce as the replacement', async () => {
+    const x = await lost(5)
+    const { reader } = chain(1000n, [{ ...cancel, nonce: 6 }])
+    await expect(x.reconcileReplacement(reader, x.operation, other)).rejects.toThrow('different send')
+    await expect(x.reconcileReplacement(chain(1000n, [{ ...cancel, from: contract }]).reader, x.operation, other)).rejects.toThrow('different send')
+    await expect(x.reconcileReplacement(reader, x.operation, hash)).rejects.toThrow('new hash')
+    expect(await x.reconcileReplacement(chain(1000n, [{ ...cancel, at: null }]).reader, x.operation, other)).toBe('pending')
+    expect(x.operation.state).toBe('unknown'); expect(x.held()).toBe(true)
+  })
+  it('does not take the original for replaced when one reader lags behind another', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [{ hash, nonce: 5, at: 990n }])
+    reader.getTransaction.mockRejectedValueOnce(new TransactionNotFoundError({ hash: hash as `0x${string}` }))
+    reader.getTransactionReceipt.mockRejectedValueOnce(new TransactionReceiptNotFoundError({ hash: hash as `0x${string}` }))
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('pending'); expect(x.operation.state).toBe('unknown')
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'confirmed' }); expect(x.operation.replacedBy).toBeUndefined()
+  })
+  it('without a recorded nonce accepts only the very same call, once the original is gone', async () => {
+    const x = await lost()
+    expect(await x.reconcileEvm(chain(1000n, [cancel]).reader, x.operation)).toBe('missing')
+    await expect(x.reconcileReplacement(chain(1000n, [cancel]).reader, x.operation, other)).rejects.toThrow("Can't tell")
+    expect(x.held()).toBe(true)
+    // The same call from three minutes before this one was made is another send.
+    await expect(x.reconcileReplacement(chain(1000n, [{ hash: other, nonce: 5, at: 985n }]).reader, x.operation, other)).rejects.toThrow("Can't tell"); expect(x.held()).toBe(true)
+    expect(await x.reconcileReplacement(chain(1000n, [{ hash: other, nonce: 5, at: 998n }]).reader, x.operation, other)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'confirmed', replacedBy: other })
+  })
+  describe('with an RPC that refuses hashes it does not know', () => {
+    // BNB Chain's default RPC answers "Archive requests require a personal token" instead of nothing.
+    const refusing = (txs: Tx[], keeps?: bigint) => {
+      const { reader } = chain(1000n, txs, keeps), known = (h: string) => txs.some((t) => t.hash === h)
+      for (const name of ['getTransaction', 'getTransactionReceipt'] as const) {
+        const answer = reader[name].getMockImplementation()
+        reader[name].mockImplementation((q: any) => q.hash && !known(q.hash) ? Promise.reject(new Error('Archive requests require a personal token')) : answer(q))
+      }
+      return reader
+    }
+    it('still settles by the transaction that used the nonce', async () => {
+      const x = await lost(5)
+      expect(await x.reconcileEvm(refusing([cancel]), x.operation)).toBe('resolved'); expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other })
+    })
+    it('never takes a refusal for a dropped or displaced send', async () => {
+      const x = await lost()
+      expect(await x.reconcileEvm(refusing([]), x.operation)).toBe('unsure')
+      expect(await x.reconcileReplacement(refusing([{ hash: other, nonce: 5, at: 998n }]), x.operation, other)).toBe('unsure')
+      expect(await x.reconcileReplacement(refusing([]), x.operation, other)).toBe('unsure')
+      x.noteNonce(x.operation.id, 5)
+      expect(await x.reconcileEvm(refusing([]), x.operation)).toBe('pending')
+      expect(await x.reconcileEvm(refusing([cancel], 10n), x.operation)).toBe('unsure')
+      expect(x.held()).toBe(true); expect(x.operation).toMatchObject({ state: 'unknown' })
+    })
+    it('says the same of a hash typed for a send that had none', async () => {
+      const x = await lost(), blank = { ...x.operation, hash: undefined }
+      expect(await x.reconcileEvm(refusing([]), blank, other)).toBe('unsure')
+      expect(await x.reconcileEvm(chain(1000n, []).reader, blank, other)).toBe('pending')
+    })
+    it('waits when it has the original but not its receipt', async () => {
+      const x = await lost(), { reader } = chain(1000n, [{ hash, nonce: 5, at: 900n }])
+      reader.getTransactionReceipt.mockRejectedValue(new Error('Archive requests require a personal token'))
+      expect(await x.reconcileEvm(reader, x.operation)).toBe('unsure'); expect(x.operation.state).toBe('unknown')
+    })
+  })
+  it('uses a nonce lookup where the reader has one', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [cancel], 10n)
+    const lookUp = reader.getTransaction.getMockImplementation()
+    reader.getTransaction.mockImplementation((q: any) => q.sender ? Promise.resolve({ hash: other }) : lookUp(q))
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('resolved')
+  })
+})
+
+describe('two sends of this page that look alike', () => {
+  const landed: Tx = { hash: other, nonce: 5, at: 998n }
+  /** An identical send, already confirmed under `other`, then the one the page lost track of. */
+  async function twins(nonce?: number) {
+    const journal = await import('../../src/state/operations.ts')
+    await journal.journalSubmission(intent, () => {}, async () => other); journal.updateOperation(journal.operations.entries[0].id, { state: 'confirmed' })
+    await journal.journalSubmission(intent, () => {}, async () => hash); const operation = journal.operations.entries[1]
+    if (nonce !== undefined) journal.noteNonce(operation.id, nonce)
+    return { ...journal, ...await import('../../src/state/reconcile.ts'), operation }
+  }
+  it('are not taken for one another when the nonce was never seen', async () => {
+    const x = await twins()
+    await expect(x.reconcileReplacement(chain(1000n, [landed]).reader, x.operation, other)).rejects.toThrow("Can't tell")
+    expect(x.operation.state).toBe('submitted'); expect(() => x.beginOperation(different)).toThrow('unconfirmed')
+  })
+  it('nor when the second has no hash at all', async () => {
+    const x = await twins(); x.operation.hash = undefined; x.operation.state = 'unknown'
+    await expect(x.reconcileEvm(chain(1000n, [landed]).reader, x.operation, other)).rejects.toThrow('belongs to another send')
+  })
+  it('count once when a later one used the nonce of the first', async () => {
+    const x = await twins(5)
+    expect(await x.reconcileEvm(chain(1000n, [landed]).reader, x.operation)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other })
+  })
+})
+
+describe('dismissing a send the network lost', () => {
+  const wait = () => vi.setSystemTime(Date.now() + 600_000)
+  it('needs the tick and ten minutes', async () => {
+    const x = await lost(), check = vi.fn(async () => 'missing' as const)
+    await expect(x.reviewDroppedOperation(x.operation.id, true, check)).rejects.toThrow('Too early')
+    wait()
+    await expect(x.reviewDroppedOperation(x.operation.id, false, check)).rejects.toThrow('Tick the box')
+    expect(check).not.toHaveBeenCalled(); expect(x.held()).toBe(true)
+  })
+  it.each(['pending', 'open', 'unsure'] as const)('is refused while the send is %s, whatever is ticked', async (outcome) => {
+    const x = await lost(); wait()
+    await expect(x.reviewDroppedOperation(x.operation.id, true, async () => outcome)).rejects.toThrow('may still land'); expect(x.held()).toBe(true)
+  })
+  it.each(['missing', 'displaced'] as const)('frees the account for other sends only when it is %s, keeps the record and survives a reload', async (outcome) => {
+    const x = await lost(); wait()
+    await x.reviewDroppedOperation(x.operation.id, true, async () => outcome)
+    x.restoreOperations()
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'unknown', droppedAt: Math.floor(Date.now() / 1000) })
+    expect(x.held()).toBe(false)
+    expect(() => x.beginOperation(intent)).toThrow('unconfirmed')
+    expect(x.beginOperation(different).state).toBe('awaiting-wallet')
+  })
+  it('waits for a tab that still holds a wallet prompt', async () => {
+    const x = await lost(), check = vi.fn(async () => 'missing' as const); wait()
+    vi.stubGlobal('window', {}); vi.stubGlobal('navigator', { locks: { request: vi.fn(async (_name, _options, job) => job(null)) } })
+    await expect(x.reviewDroppedOperation(x.operation.id, true, check)).rejects.toThrow('Another tab'); expect(check).not.toHaveBeenCalled()
+  })
+  it('ends in every tab when the original turns up after all, and can be repeated', async () => {
+    const here = await lost(); wait(); await here.reviewDroppedOperation(here.operation.id, true, async () => 'missing')
+    // Another tab, with its own copy of the journal that knows of the dismissal.
+    vi.resetModules(); const there = await import('../../src/state/operations.ts'), other_ = there.operations.entries[0]; expect(there.dismissed(other_)).toBe(true)
+    vi.setSystemTime(Date.now() + 5_000)
+    expect(await here.reconcileEvm(chain(1000n, [{ hash, nonce: 5, at: null }]).reader, here.operation)).toBe('pending'); expect(here.held()).toBe(true)
+    expect(() => there.beginOperation(different)).toThrow('unconfirmed'); expect(there.dismissed(other_)).toBe(false)
+    expect(here.held()).toBe(true); expect(JSON.parse(storage.get('bridge.operations.v1')!)).toHaveLength(1)
+    // Dropped once more: the later look counts, in both.
+    await here.reviewDroppedOperation(here.operation.id, true, async () => 'missing'); expect(here.held()).toBe(false)
+    expect(there.beginOperation(different).state).toBe('awaiting-wallet')
+  })
+  it('keeps what the check found instead of the dismissal', async () => {
+    const x = await lost(5); wait()
+    const { reader } = chain(1000n, [cancel])
+    await x.reviewDroppedOperation(x.operation.id, true, (o) => x.reconcileEvm(reader, o))
+    expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other }); expect(x.operation.droppedAt).toBeUndefined()
+  })
+  it('refuses a send that has no hash or is already settled', async () => {
+    const x = await lost(5); wait()
+    x.updateOperation(x.operation.id, { state: 'replaced', replacedBy: other })
+    await expect(x.reviewDroppedOperation(x.operation.id, true, async () => 'missing')).rejects.toThrow("can't be dismissed")
+  })
+})
+
+describe('the journal keeps replacements honest', () => {
+  it('refuses a replaced state that names nothing, or names the original', async () => {
+    const x = await lost(5)
+    expect(() => x.updateOperation(x.operation.id, { state: 'replaced' })).toThrow('took its place')
+    expect(() => x.updateOperation(x.operation.id, { state: 'replaced', replacedBy: hash })).toThrow('took its place')
+    expect(() => x.updateOperation(x.operation.id, { state: 'unknown', replacedBy: other })).toThrow('took its place')
+    expect(x.operation.state).toBe('unknown')
+  })
+  it('takes the nonce and the dismissal another tab recorded', async () => {
+    const x = await lost(); vi.setSystemTime(Date.now() + 600_000)
+    const stored = JSON.parse(storage.get('bridge.operations.v1')!)
+    storage.set('bridge.operations.v1', JSON.stringify([{ ...stored[0], nonce: 5, droppedAt: Math.floor(Date.now() / 1000) }]))
+    expect(x.beginOperation(different).state).toBe('awaiting-wallet')
+    expect(x.operation).toMatchObject({ nonce: 5, state: 'unknown' })
+  })
+  it.each([{ nonce: -1 }, { nonce: 1.5 }, { state: 'replaced' }, { replacedBy: other }, { droppedAt: 1 }, { seenAt: 1 }])('reads a malformed record as unreadable: %o', async (change) => {
+    const x = await lost(5)
+    const stored = JSON.parse(storage.get('bridge.operations.v1')!)
+    storage.set('bridge.operations.v1', JSON.stringify([{ ...stored[0], ...change }]))
+    x.restoreOperations()
+    expect(x.operations.error).toContain("can't be read")
+  })
+})

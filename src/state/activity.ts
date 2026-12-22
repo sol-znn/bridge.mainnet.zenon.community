@@ -16,7 +16,7 @@ import { allPages, mapLimit } from '../core/paging.ts'
 import { isAddress, parseZts } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { parseEventLogs } from 'viem'
-import { operations } from './operations.ts'
+import { dismissed, operationForHash, operations } from './operations.ts'
 
 const KEY = 'bridge.activity.v2'
 const WATCH_KEY = 'bridge.watch'
@@ -43,6 +43,8 @@ export interface LocalUnwrap {
   logIndex?: number
   contract?: string
   terminal?: boolean
+  /** The send ended without an unwrap: it reverted, or the wallet replaced it with something else. */
+  outcome?: 'reverted' | 'replaced'
   znn?: number
   chainId: number
   toAddress: string
@@ -155,6 +157,23 @@ onAppSent((hash, record) => {
   } catch { /* the wrap still shows from the sender's history */ }
 })
 
+/**
+ * An unwrap's row follows its send. A wallet that sped it up gave it another
+ * hash, which is the one the orchestrators see; one that reverted or was
+ * cancelled never reaches Zenon, and would otherwise read as signing for good.
+ */
+function followSends(): boolean {
+  let changed = false
+  for (const r of activity.local) {
+    if (r.kind !== 'unwrap' || r.outcome) continue
+    const sent = operationForHash('evm', r.chainId, r.txHash)
+    if (sent?.state === 'reverted' || sent?.state === 'replaced') { r.outcome = sent.state; r.terminal = true; changed = true }
+    else if (sent?.state === 'confirmed' && sent.replacedBy) { r.txHash = sent.replacedBy; delete r.logIndex; changed = true }
+  }
+  if (changed) save()
+  return changed
+}
+
 /** Addresses whose history is read: the connected ones and every recipient used here. */
 function addresses() {
   const evmAddrs = new Set<string>()
@@ -185,6 +204,7 @@ function validLocal(value: unknown): value is LocalRecord {
     return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress)
   }
   return /^0x[0-9a-f]{64}$/i.test(r.txHash) && isEvmRecipient(r.from) && isAddress(r.toAddress) && isEvmRecipient(r.tokenAddress) &&
+    (r.outcome === undefined || ['reverted', 'replaced'].includes(r.outcome)) &&
     (r.logIndex === undefined || Number.isSafeInteger(r.logIndex) && r.logIndex >= 0 && r.logIndex < 4_000_000_000)
 }
 
@@ -195,6 +215,7 @@ const historyContext = () => JSON.stringify([nodeContext(), evm.account, evm.cha
 const redeemKey = (w: WrapRequest) => JSON.stringify([nodeContext(), w.networkClass, w.chainId, bridge.networks.find((n) => n.chainId === w.chainId)?.contractAddress.toLowerCase(), w.id])
 
 export function refreshActivity(): Promise<void> {
+  followSends()
   const a = api.value, key = historyContext()
   if (!a || !bridge.orch || !bridge.loaded) return Promise.resolve()
   if (active?.key === key) return active.promise
@@ -214,6 +235,8 @@ export function refreshActivity(): Promise<void> {
         if (operation.source === 'zenon' && operation.chainId === zenonChain()) await reconcileZenon(a, operation, operation.hash, current).catch(() => false)
         else if (operation.source === 'evm') await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, operation.hash, current).catch(() => false)
       }
+      // A row that moved to another hash is another history: read that one.
+      if (current() && followSends()) { active = null; return refreshActivity() }
       const { evmAddrs, zAddrs } = addresses()
       const local = localHere().map((r) => ({ ...r }))
       const [wrapLists, unwrapLists] = await Promise.all([
@@ -227,7 +250,7 @@ export function refreshActivity(): Promise<void> {
         if (r.kind === 'wrap' && !allWraps.some((w) => w.id === r.id)) {
           const exact = await a.wrapById(r.id)
           if (exact && exact.chainId === r.chainId && exact.toAddress.toLowerCase() === r.toAddress.toLowerCase()) allWraps.push(exact)
-        } else if (r.kind === 'unwrap') {
+        } else if (r.kind === 'unwrap' && !r.outcome) {
           let logIndex = r.logIndex
           if (logIndex === undefined) {
             const route = routeByEvmToken(r.chainId, r.tokenAddress)
@@ -384,6 +407,11 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       const route = routeByEvmToken(r.chainId, r.tokenAddress)
       const net = bridge.evmNetworks[r.chainId]
       const wait = (net?.confirmations ?? 0) * (net?.blockTime ?? 12) - (now - r.createdAt)
+      const sent = operationForHash('evm', r.chainId, r.txHash)
+      const status: Status<string> = r.outcome === 'reverted' ? { state: 'failed', label: 'Reverted', tone: 'danger' }
+        : r.outcome === 'replaced' ? { state: 'failed', label: 'Cancelled', tone: 'dim' }
+        : sent && dismissed(sent) ? { state: 'failed', label: 'Dismissed', tone: 'dim' }
+        : { state: 'signing', label: wait > 0 ? 'Confirming' : 'Signing', tone: 'wait', eta: wait > 0 ? wait : undefined }
       items.push({
         key: `u:${nodeContext()}:${r.chainId}:${r.contract ?? ''}:${r.txHash.toLowerCase()}`,
         kind: 'unwrap',
@@ -396,7 +424,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
         bonus: false,
         context: activity.context,
       sourceTx: r.txHash,
-        status: { state: 'signing', label: wait > 0 ? 'Confirming' : 'Signing', tone: 'wait', eta: wait > 0 ? wait : undefined },
+        status,
       })
     }
   }
@@ -407,6 +435,9 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
 export const pendingCount = () => activity.items.filter((i) => !['done', 'revoked', 'failed'].includes(i.status.state)).length
 export const actionCount = () => activity.items.filter((i) => ['redeem', 'finish'].includes(i.status.state)).length
 
+/** A recent send that is still open is asked about as often as a pending transfer: its account waits for the answer. */
+const openSend = () => operations.entries.some((r) => r.hash && ['submitted', 'unknown'].includes(r.state) && !dismissed(r) && Date.now() / 1000 - r.createdAt < 86_400)
+
 export function startActivity() {
   let last = 0
   watch(
@@ -414,7 +445,7 @@ export function startActivity() {
     () => {
       const now = Date.now()
       // Every ~30 s while something is pending, every 2 min otherwise.
-      const every = pendingCount() ? 30_000 : 120_000
+      const every = pendingCount() || openSend() ? 30_000 : 120_000
       if (now - last > every) {
         last = now
         void refreshActivity()

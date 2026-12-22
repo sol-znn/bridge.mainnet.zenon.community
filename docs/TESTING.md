@@ -33,6 +33,8 @@ themselves.
 | `publication-error.test.ts` | Wrapped wallet refusals and ambiguous/errors-with-hashes remain distinct |
 | `hashless-recovery.test.ts` | Explicit delayed review, repeated-intent refusal and persistent unknown evidence |
 | `reconcile.test.ts` | Original Zenon signature/fields and canonical EVM transaction/receipt evidence |
+| `replaced-sends.test.ts` | A sped-up, cancelled or dropped EVM send: held while it can land, settled only by the transaction that used its nonce, and the reviewed dismissal when none can be named |
+| `activity-rows.test.ts` | An unwrap's row follows the transaction that replaced it and ends when the send reverted or was cancelled |
 | `lab-orchestrator.test.ts` | Exact original retries, shutdown ownership and canonical log identity |
 | `lab-publication.test.ts` | Receive source ownership and confirmed acknowledgement depth |
 | `lab-journal.test.ts` | Archived definite pre-publication rejections; transport/internal/unknown failures stay pending |
@@ -45,7 +47,7 @@ themselves.
 | `notices.test.ts` | Exact dependency/font attribution bytes, deterministic manifests, substitution/link/path refusal and preservation of existing output |
 | `wallet-adapters.test.ts` | Serialized Syrius prompts, explicit cooldown-only retries, original response ownership, legacy timeout/rejection and event disposal |
 | `evm-wallet.test.ts` | EIP-6963 discovery, chain/account changes, late initial replies, network switching and silent reconnect ownership |
-| `evm-transactions.test.ts` | Original EVM submission/receipt orchestration, reader/hash/reorg/revert failures and retained uncertain outcomes |
+| `evm-transactions.test.ts` | Original EVM submission/receipt orchestration, reader/hash/reorg/revert failures, replaced transactions and retained uncertain outcomes |
 | `zenon-session.test.ts` | Selected-node probes, wallet-node consent and restoration, late sessions, original publications and unbiased momentum timing samples |
 | `frontier-cli.test.ts` | Actual CLI exit/report behavior with fixture-only transport: cold startup, original-frontier progress, stalled/divergent nodes and malformed identities |
 

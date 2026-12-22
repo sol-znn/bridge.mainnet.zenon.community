@@ -154,14 +154,18 @@ Review preserves the unresolved record and permits a different request; it does
 not assert nonpublication or resolve the original operation. The same encoded
 request stays blocked, as does the same recorded swap economic intent under a
 refreshed quote or different router. A later original hash restores the account
-pause until its exact evidence is reconciled. Known hashes and mismatches cannot
-use this path. Time passing alone never changes readiness.
+pause until its exact evidence is reconciled. A send whose hash is known can be
+reviewed the same way only after ten minutes, once its network no longer has it
+and its nonce is used or was never seen. Mismatches cannot be reviewed. Time
+passing alone never changes readiness.
 
 The chosen source chain, account, contract, amount, recipient, referral and calldata are captured before awaiting approval. Form controls stay frozen during the operation. Source and economic configuration are checked again before every wallet prompt, including a prompt delayed by the Syrius exclusive queue.
 
 `bridge.operations.v1` is saved and read back before wallet invocation. Secure-context Web Locks serialize publication across tabs. Missing lock support or unreadable storage prevents signing. An unreviewed unresolved journal record blocks a second operation for the same source/account/chain after reload or tab closure. Explicit hashless review permits only different requests as described above; it never resolves or discards the original. Other-tab records are merged without discarding original hashes.
 
-Only the original promise or the exact original hash can resolve an unknown outcome. Zenon recovery verifies chosen fields, computed hash, signature, public key/account and confirmation. EVM recovery verifies the original transaction, receipt, canonical block, reader chain and two confirmations. These reads trust the chosen RPC; they are not a light-client finality proof. A mismatch requires independent review. No replacement, nonce discovery or fuzzy history search is performed.
+Only the original promise, the exact original hash or proof that another transaction took the original's nonce can resolve an unknown outcome. Zenon recovery verifies chosen fields, computed hash, signature, public key/account and confirmation. EVM recovery verifies the original transaction, receipt, canonical block, reader chain and two confirmations. These reads trust the chosen RPC; they are not a light-client finality proof. A mismatch requires independent review. No replacement is signed and no fuzzy history search is performed.
+
+A wallet's speed-up or cancel mines another transaction on the original's nonce. The nonce is noted from the original while the network still has it. The transaction that used it is looked up by sender and nonce where the RPC can, else by bisecting the account's transaction count back from the head, and must be mined by the same account, canonical, two confirmations deep and under at least twelve seconds of chain, which on BNB Chain is about 27 blocks. The same call counts as the original's outcome under the new hash; anything else ends the original as `replaced`. A used nonce alone, with no transaction named, never resolves anything: a lagging reader could be missing the original itself. An RPC that refuses to look a hash up has not said the network lacks it. A dismissed send and one seen again are both dated, so the later of the two holds in every tab. See [recovery](RECOVERY.md#when-the-wallet-replaced-it).
 
 ## Actions and completion
 

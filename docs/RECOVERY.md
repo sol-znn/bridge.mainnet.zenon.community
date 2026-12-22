@@ -22,6 +22,10 @@ sequenceDiagram
     Note over P: Sent
     P->>C: receipt?
     C-->>P: confirmed or reverted
+    opt sped up or cancelled in the wallet
+      C-->>P: another transaction used its nonce
+      Note over P: settled by that one, account free
+    end
   else wallet declines
     W-->>P: rejected
     Note over P: resolved, nothing was sent
@@ -56,20 +60,59 @@ sequenceDiagram
    across reloads. The identical send stays held back, even with a fresh quote
    or another router. A different send is allowed. If the original hash turns
    up later, the hold comes back until that transaction is checked.
-5. Do not sign a replacement, change a nonce or send again to make up for an
-   unknown outcome. Do not take a hash from a similar entry in an address's
-   history: only the original wallet request's hash counts.
+5. If you sped it up or cancelled it in the wallet, see
+   [below](#when-the-wallet-replaced-it).
+6. Do not send again to make up for an unknown outcome. Do not take a hash from
+   a similar entry in an address's history: only the original wallet request's
+   hash counts, or that of the transaction your wallet replaced it with.
 
 | Shown | Stored as | Means | What clears it |
 |---|---|---|---|
 | In wallet | `awaiting-wallet` | The wallet prompt is open | The wallet's reply |
 | No reply | `unknown` | The outcome is not known | Check with the hash, or Dismiss after a minute when there is none |
-| Sent | `submitted` | The hash is known, the receipt is not | Check |
+| Sent | `submitted` | The hash is known, the receipt is not | Check, or proof that another transaction took its place |
 | Differs | `mismatch` | The wallet sent other details than the page asked for | Nothing in the page: wallet support and a maintainer |
 
-Confirmed, reverted and declined sends leave the list. An approval must also
+Confirmed, reverted, declined and cancelled sends leave the list. An approval must also
 show the allowance, adding liquidity must show the LP balance rise, and an EVM
 redeem must show its step, before the page treats them as done.
+
+## When the wallet replaced it
+
+**Speed up** and **Cancel** send another transaction with the same nonce. An
+account uses each nonce once, so when the other one is mined the original can
+never land. That is the proof the page asks for: a transaction from the same
+account, with the original's nonce, on a canonical block with two
+confirmations and at least twelve seconds of chain on top. The original's
+absence proves nothing, and one that is merely pending stays held.
+
+| The new transaction | The send is | Stored as |
+|---|---|---|
+| Makes the same call and succeeds | Confirmed, under the new hash | `confirmed` |
+| Makes the same call and reverts | Reverted | `reverted` |
+| Does anything else, a cancel included | Cancelled; the same send may be made again | `replaced` |
+
+Each keeps the original hash and names the new one (`replacedBy`). The account
+is free again. Activity shows the new hash under **Replaced in your wallet**
+for a week, and an unwrap's row moves to it.
+
+The page notes the original's nonce while the network still has the
+transaction, and looks for the new one on every refresh, so this usually needs
+nothing from you. When it doesn't settle by itself, **Check** says why:
+
+| Check says | Means | What to do |
+|---|---|---|
+| Not confirmed yet | The network has it | Wait |
+| The network dropped it, but it can still land | Its nonce is unused | Cancel it in the wallet, or send anything else from that account there |
+| Another transaction took its place | The nonce is used, but the RPC no longer keeps the state that says by what (about 20 minutes on the default Ethereum RPC) | Paste the new hash |
+| The network doesn't have it | The page never saw its nonce: it went through a private relay, or was sent before the page noted nonces | Paste the new hash. It counts when it makes the same call, was mined after this one was sent and is not another send of this page |
+| This RPC can't say | It refused to look the hash up, as BNB Chain's default one does with a hash it doesn't know | Connect the wallet that sent it: the page then asks the wallet's RPC |
+
+If another transaction took its place or the network doesn't have it, and there
+is no new hash to paste, tick **My wallet shows it failed, cancelled or
+replaced** and press **Dismiss**, ten minutes after the send at the earliest.
+As with a send that has no hash, the record stays, the identical send stays
+held back, and the hold returns, in every tab, if the original turns up.
 
 ## Another tab
 
