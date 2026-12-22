@@ -45,6 +45,8 @@ export interface BridgeBlock {
 export interface UnsignedWrap {
   id: string
   creationMomentumHeight: number
+  /** Unix time of that momentum. Without it the age is estimated from the height. */
+  createdAt?: number
   /** Momentums left to finality, as the node reports it. */
   confirmationsToFinality: number
   amount: string
@@ -107,7 +109,7 @@ export function orchestratorsFrom(blocks: BridgeBlock[], names: Record<string, s
 export function assessHealth(i: HealthInputs): Health {
   const waiting = i.unsigned
     .filter((w) => w.confirmationsToFinality === 0)
-    .map((w) => ({ ...w, ageSeconds: Math.max(0, (i.frontierHeight - w.creationMomentumHeight) * i.momentumSeconds) }))
+    .map((w) => ({ ...w, ageSeconds: Math.max(0, w.createdAt === undefined ? (i.frontierHeight - w.creationMomentumHeight) * i.momentumSeconds : i.now - w.createdAt) }))
     .sort((a, b) => b.ageSeconds - a.ageSeconds)
   const oldestWaitSeconds = waiting[0]?.ageSeconds ?? 0
 

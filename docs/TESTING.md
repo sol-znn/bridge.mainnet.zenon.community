@@ -26,6 +26,8 @@ themselves.
 | `swap.test.ts` | Each router's request and the reading of its answer (shapes recorded 2026-10-13); a quote naming any contract but that router's, or another amount, is refused and not shopped elsewhere; KyberSwap on one chain, Across on two, LI.FI as the fallback; router availability; transfer status, time, prices |
 | `errors.test.ts` | Thrown errors as shown: viem's wallet rejection text becomes "Declined in wallet", wallet states name the remedy, a revert shows the contract's reason, anything else is one line of 80 characters |
 | `orchestrators.test.ts` | The health verdict: halted, key generation, stalled (mainnet as read on 2026-10-12), delayed, online, idle |
+| `momentums.test.ts` | Momentum times read, interpolated and bounded; a waiting request's age in real days where the contract's target says fewer |
+| `bridge-status.test.ts` | Ages, countdowns and block times as the chains run |
 | `validation.test.ts` | RPC schema bounds, exact identities and malformed/oversized values |
 | `rpc.test.ts` | HTTP/WebSocket lifecycle, paired responses, deadlines and disposal |
 | `safety.test.ts` | Context ownership, hard configuration guards, health override and economic rechecks |

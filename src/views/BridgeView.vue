@@ -19,7 +19,7 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Modal from '../components/Modal.vue'
 import Terms from '../components/Terms.vue'
-import { bridge, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
+import { bridge, momentumSeconds, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
 import { api, node, syrius, sendBlock, connectSyrius, checkSyriusNetwork, wrongZenonChain, zenonChainMismatch, onBuildChain, SYRIUS_RELEASES } from '../state/zenon.ts'
 import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { referrer } from '../state/referral.ts'
@@ -487,12 +487,11 @@ const estimate = computed(() => {
   const r = route.value
   const o = bridge.orch
   if (!r || !o) return null
-  const momentumSeconds = Math.max(node.rate, o.estimatedMomentumTime || 10)
   const e =
     dir.value === 'wrap'
       ? wrapEstimate({
           confirmationsToFinality: o.confirmationsToFinality,
-          momentumSeconds,
+          momentumSeconds: momentumSeconds(),
           evmRedeemDelayBlocks: Number(r.evmInfo?.redeemDelay ?? 0n),
           evmBlockSeconds: evmNet.value?.blockTime ?? 12,
         })
@@ -500,7 +499,7 @@ const estimate = computed(() => {
           evmConfirmations: evmNet.value?.confirmations ?? 0,
           evmBlockSeconds: evmNet.value?.blockTime ?? 12,
           redeemDelayMomentums: r.pair.redeemDelay,
-          momentumSeconds,
+          momentumSeconds: momentumSeconds(),
         })
   return e.seconds
 })

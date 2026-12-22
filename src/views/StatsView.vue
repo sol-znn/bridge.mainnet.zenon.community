@@ -7,7 +7,7 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Address from '../components/Address.vue'
 import StatusChip from '../components/StatusChip.vue'
-import { bridge, loadBridge, loadHealth, nodeContext } from '../state/bridge.ts'
+import { bridge, loadBridge, loadHealth, momentumSeconds, nodeContext } from '../state/bridge.ts'
 import { api, node, hostOf } from '../state/zenon.ts'
 import { ACTIVE_WITHIN_S } from '../core/orchestrators.ts'
 import { ago, duration } from '../core/format.ts'
@@ -80,7 +80,7 @@ const zenonTokens = computed(() => {
   return m
 })
 const affiliate = computed(() => Object.entries(bridge.meta.affiliateProgram?.networks ?? {}))
-const momentumTime = computed(() => bridge.orch?.estimatedMomentumTime || 10)
+const momentumTarget = computed(() => bridge.orch?.estimatedMomentumTime || 10)
 // What the state means, in the fewest words that are still true. The
 // derivation samples recent blocks: it sees signing, not readiness.
 const verdict = computed(() => {
@@ -96,9 +96,17 @@ const halted = (v: boolean | null | undefined) =>
 const delays = (momentums: number, evmBlocks: bigint | number | undefined, blockTime: number | undefined) => {
   const blocks = evmBlocks === undefined ? undefined : Number(evmBlocks)
   return {
-    text: `${duration(momentums * momentumTime.value)} · ${blocks !== undefined && blockTime ? duration(blocks * blockTime) : '–'}`,
+    text: `${duration(momentums * momentumSeconds())} · ${blocks !== undefined && blockTime ? duration(blocks * blockTime) : '–'}`,
     title: `${momentums} momentums on Zenon · ${blocks ?? '–'} blocks on the EVM side`,
   }
+}
+// The chain's own pace, and the contract's figure where it is well off: every
+// wait the contract counts in blocks is then longer or shorter than it says.
+function blockPace(chainId: number) {
+  const n = bridge.evmNetworks[chainId]
+  if (!n) return '– blocks'
+  const stated = n.statedBlockTime ?? n.blockTime
+  return `${Number(n.blockTime.toPrecision(2))}s blocks${Math.abs(n.blockTime - stated) > stated / 5 ? `, contract says ${stated}s` : ''}`
 }
 </script>
 
@@ -193,7 +201,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
       <div class="panel p-4">
         <div class="label">Momentum</div>
         <div class="kpi mono">{{ node.height ? node.height.toLocaleString('en-US') : '–' }}</div>
-        <div class="text-sm text-dim">{{ node.rate.toFixed(1) }}s, target {{ momentumTime }}s</div>
+        <div class="text-sm text-dim">{{ node.rate.toFixed(1) }}s, target {{ momentumTarget }}s</div>
       </div>
       <div class="panel p-4" :title="extrasReadAt ? 'Read ' + iso(extrasReadAt) : undefined">
         <div class="label">Wraps</div>
@@ -232,7 +240,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
         /></a>
       </div>
       <div class="px-4 pt-1 text-sm text-dim md:px-5">
-        {{ bridge.evmNetworks[n.chainId]?.confirmations ?? '–' }} confirmations · {{ bridge.evmNetworks[n.chainId]?.blockTime ?? '–' }}s blocks
+        {{ bridge.evmNetworks[n.chainId]?.confirmations ?? '–' }} confirmations · {{ blockPace(n.chainId) }}
       </div>
       <div class="table-wrap mt-2">
         <table class="data">
@@ -312,11 +320,11 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
           <div><dt>Guardians</dt><dd class="mono">{{ security?.guardians.length ?? '–' }}</dd></div>
           <div>
             <dt>Admin delay</dt>
-            <dd class="mono" :title="security ? security.administratorDelay + ' momentums' : undefined">{{ security ? duration(security.administratorDelay * momentumTime) : '–' }}</dd>
+            <dd class="mono" :title="security ? security.administratorDelay + ' momentums' : undefined">{{ security ? duration(security.administratorDelay * momentumSeconds()) : '–' }}</dd>
           </div>
           <div>
             <dt>Soft delay</dt>
-            <dd class="mono" :title="security ? security.softDelay + ' momentums' : undefined">{{ security ? duration(security.softDelay * momentumTime) : '–' }}</dd>
+            <dd class="mono" :title="security ? security.softDelay + ' momentums' : undefined">{{ security ? duration(security.softDelay * momentumSeconds()) : '–' }}</dd>
           </div>
           <div>
             <dt>Administrator</dt>

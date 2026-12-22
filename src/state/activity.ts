@@ -7,7 +7,8 @@ import { reactive, watch } from 'vue'
 import { api, node, syrius, chainId as zenonChain, onAppSent } from './zenon.ts'
 import { config } from '../config.ts'
 import { evm, walletForReads } from './evm.ts'
-import { bridge, nodeContext, routeByEvmToken, routeByZts } from './bridge.ts'
+import { bridge, momentumSeconds, nodeContext, routeByEvmToken, routeByZts } from './bridge.ts'
+import { momentumTimes } from './momentums.ts'
 import { readClient } from '../evm/client.ts'
 import { bridgeAbi } from '../evm/abi.ts'
 import { wrapStatus, unwrapStatus, isAffiliateEntry, type Status } from '../core/status.ts'
@@ -274,11 +275,16 @@ export function refreshActivity(): Promise<void> {
           }
         }
       }
-      const [redeems, blocks] = await readEvmRedeems(allWraps, current)
+      // A request sent from this browser keeps the time it was sent, so its row
+      // does not move when the chain's own time takes over.
+      const sentAt = sentTimes()
+      const heights = [...allWraps.filter((w) => !sentAt.has(w.id)).map((w) => w.creationMomentumHeight),
+        ...allUnwraps.filter((u) => !sentAt.has(u.transactionHash)).map((u) => u.registrationMomentumHeight)]
+      const [[redeems, blocks], timeOf] = await Promise.all([readEvmRedeems(allWraps, current), momentumTimes(a, heights, momentumSeconds())])
       if (!current()) return
       activity.redeemBlocks = redeems
       activity.evmBlocks = blocks
-      activity.items = build(allWraps, allUnwraps)
+      activity.items = build(allWraps, allUnwraps, timeOf)
       activity.builtAt = Date.now() / 1000
       activity.readAt = Date.now()
       activity.loadedOnce = true
@@ -327,15 +333,12 @@ async function readEvmRedeems(wraps: WrapRequest[], current: () => boolean): Pro
   return [redeemBlocks, evmBlocks]
 }
 
-function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
-  const momentumSeconds = bridge.orch?.estimatedMomentumTime || node.rate
+/** When each request sent from this browser was sent, by its hash. */
+const sentTimes = () => new Map(localHere().map((r) => [r.kind === 'wrap' ? r.id : r.txHash.replace(/^0x/, '').toLowerCase(), r.createdAt]))
+
+function build(wraps: WrapRequest[], unwraps: UnwrapRequest[], timeOf: (height: number) => number): Item[] {
   const items: Item[] = []
-  const now = Date.now() / 1000
-  const ageOf = (height: number) => now - Math.max(0, node.height - height) * momentumSeconds
-  // A request sent from this browser keeps the time it was sent, so its row
-  // does not move when the chain's own (estimated) time takes over.
-  const sentAt = new Map<string, number>()
-  for (const r of localHere()) sentAt.set(r.kind === 'wrap' ? r.id : r.txHash.replace(/^0x/, '').toLowerCase(), r.createdAt)
+  const now = Date.now() / 1000, sentAt = sentTimes(), pace = momentumSeconds()
 
   for (const w of wraps) {
     const route = routeByZts(w.chainId, w.tokenStandard)
@@ -350,7 +353,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       amount: w.amount - w.fee,
       symbol: route?.evm?.symbol ?? w.token?.symbol ?? '',
       decimals: route?.evm?.decimals ?? w.token?.decimals ?? 8,
-      createdAt: sentAt.get(w.id) ?? ageOf(w.creationMomentumHeight),
+      createdAt: sentAt.get(w.id) ?? timeOf(w.creationMomentumHeight),
       bonus: false,
       wrap: w,
       context: activity.context,
@@ -358,7 +361,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       status: wrapStatus({
         signature: w.signature,
         confirmationsToFinality: w.confirmationsToFinality,
-        momentumSeconds,
+        momentumSeconds: pace,
         redeemBlock: rb === undefined ? null : BigInt(rb),
         evmBlock: eb === undefined ? null : BigInt(eb),
         redeemDelay: route?.evmInfo?.redeemDelay ?? null,
@@ -376,12 +379,12 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       amount: u.amount,
       symbol: u.token?.symbol ?? route?.zts?.symbol ?? '',
       decimals: u.token?.decimals ?? 8,
-      createdAt: sentAt.get(u.transactionHash) ?? ageOf(u.registrationMomentumHeight),
+      createdAt: sentAt.get(u.transactionHash) ?? timeOf(u.registrationMomentumHeight),
       bonus: isAffiliateEntry(u.logIndex),
       unwrap: u,
       context: activity.context,
       sourceTx: u.transactionHash,
-      status: unwrapStatus({ ...u, momentumSeconds }),
+      status: unwrapStatus({ ...u, momentumSeconds: pace }),
     })
   }
   // Sent here, not on chain yet.

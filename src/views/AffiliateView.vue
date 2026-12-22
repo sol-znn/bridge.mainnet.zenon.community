@@ -5,7 +5,7 @@ import { Copy, Check, Share2, Loader2, Info } from '@lucide/vue'
 import Amount from '../components/Amount.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { syrius, api } from '../state/zenon.ts'
-import { bridge, nodeContext } from '../state/bridge.ts'
+import { bridge, momentumSeconds, nodeContext } from '../state/bridge.ts'
 import { linkFor } from '../core/referral.ts'
 import { isUserAddress } from '../znn/primitives.ts'
 import { allPages } from '../core/paging.ts'
@@ -67,7 +67,6 @@ watch(
   },
   { immediate: true, flush: 'sync' },
 )
-const momentumSeconds = computed(() => bridge.orch?.estimatedMomentumTime ?? 10)
 </script>
 
 <template>
@@ -104,7 +103,7 @@ const momentumSeconds = computed(() => bridge.orch?.estimatedMomentumTime ?? 10)
         <div v-for="u in earned" :key="u.transactionHash + u.logIndex" class="flex flex-wrap items-center gap-3 text-sm">
           <Amount :value="u.amount" :decimals="u.token?.decimals ?? 8" :symbol="u.token?.symbol" />
           <span class="text-dim">from {{ evmChain(u.chainId).name }}</span>
-          <StatusChip v-bind="unwrapStatus({ ...u, momentumSeconds })" class="ml-auto" />
+          <StatusChip v-bind="unwrapStatus({ ...u, momentumSeconds: momentumSeconds() })" class="ml-auto" />
         </div>
       </div>
     </div>

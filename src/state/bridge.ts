@@ -19,10 +19,12 @@ import {
 } from '../znn/api.ts'
 import { assessHealth, isDown, type Health } from '../core/orchestrators.ts'
 import { mapLimit } from '../core/paging.ts'
+import { momentumTimes } from './momentums.ts'
 import { evmChain } from '../config.ts'
 import { publicKeyToAddress } from 'viem/accounts'
 import { fromBase64, toHex } from '../znn/primitives.ts'
 import type { ZenonApi } from '../znn/api.ts'
+import type { PublicClient } from 'viem'
 
 export interface EvmToken {
   symbol: string
@@ -58,7 +60,10 @@ export interface Route {
 
 export interface EvmNetworkInfo {
   height: bigint | null
+  /** Seconds per block as the chain runs. */
   blockTime: number
+  /** The contract's own figure, set when it was deployed. */
+  statedBlockTime?: number
   confirmations: number
   halted: boolean | null
   error: string
@@ -86,6 +91,8 @@ export const bridge = reactive({
 
 export const READ_TTL_MS = 180_000
 export const nodeContext = () => JSON.stringify([node.epoch, node.url, node.chainId])
+/** Seconds per momentum as the chain runs, never under the contract's target. */
+export const momentumSeconds = () => Math.max(node.rate, bridge.orch?.estimatedMomentumTime || 10)
 
 async function ztsToken(a: ZenonApi, zts: string): Promise<ZtsToken | null> {
   // A failed read is retryable; do not cache null as a permanent token absence.
@@ -108,6 +115,27 @@ async function evmSide(chainId: number, contract: `0x${string}`, token: `0x${str
   return { meta, info }
 }
 
+const PACE_BLOCKS = 1000n
+const paces = new Map<number, number>()
+
+/**
+ * Seconds per block, measured. The contract's figure was set once, and a chain
+ * moves on: BNB Chain went from 3 seconds to under half of one. The last
+ * measure stands in for a failed one, and the contract's for none.
+ */
+async function blockPace(c: PublicClient, chainId: number, height: bigint, stated: number): Promise<number> {
+  // A few blocks back, where every node of a pool has it.
+  const recent = height - 10n
+  if (recent <= PACE_BLOCKS) return stated
+  try {
+    const [then, now] = await Promise.all([c.getBlock({ blockNumber: recent - PACE_BLOCKS }), c.getBlock({ blockNumber: recent })])
+    const seconds = Number(now.timestamp - then.timestamp) / Number(PACE_BLOCKS)
+    // A wallet may have changed networks since the height was read.
+    if (seconds > 0 && await c.getChainId() === chainId) paces.set(chainId, seconds)
+  } catch { /* the last measure, or the contract's */ }
+  return paces.get(chainId) ?? stated
+}
+
 async function evmNetwork(chainId: number, contract: `0x${string}`, expectedTss: string): Promise<EvmNetworkInfo> {
   const c = readClient(chainId, walletForReads())
   try {
@@ -121,7 +149,7 @@ async function evmNetwork(chainId: number, contract: `0x${string}`, expectedTss:
     ])
     if (reportedChain !== chainId || !expectedTss || tss.toLowerCase() !== expectedTss.toLowerCase()) throw new Error('Bridge chain or signing key does not match')
     if (bt <= 0n || conf <= 0n || bt > BigInt(Number.MAX_SAFE_INTEGER) || conf > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Bridge timing metadata is invalid')
-    return { blockTime: Number(bt), confirmations: Number(conf), halted, error: '', tssMatches: true, height }
+    return { blockTime: await blockPace(c, chainId, height, Number(bt)), statedBlockTime: Number(bt), confirmations: Number(conf), halted, error: '', tssMatches: true, height }
   } catch (err) {
     return { blockTime: chainId === 56 ? 3 : 12, confirmations: 0, halted: null, tssMatches: false, height: null, error: (err as Error).message.split('\n')[0] }
   }
@@ -188,16 +216,18 @@ export function loadBridge(): Promise<void> {
 
 export async function loadHealth() {
   if (!bridge.loaded || !bridge.info || !bridge.orch) return
-  const a = api.value, key = nodeContext(), info = bridge.info, orch = bridge.orch
+  const a = api.value, key = nodeContext(), info = bridge.info
   const request = ++healthRequest
   bridge.healthLoading = true
   const current = () => request === healthRequest && api.value === a && nodeContext() === key && bridge.info === info
   try {
     const [unsigned, blocks, pillars] = await Promise.all([a.unsignedWraps(0, 100), a.bridgeBlocks(3), a.pillarsByProducer()])
     if (!current()) return
+    const timeOf = await momentumTimes(a, unsigned.list.map((w) => w.creationMomentumHeight), momentumSeconds())
+    if (!current()) return
     bridge.health = assessHealth({ now: Date.now() / 1000, frontierHeight: node.height,
-      momentumSeconds: orch.estimatedMomentumTime || node.rate, halted: info.halted, allowKeyGen: info.allowKeyGen,
-      unsigned: unsigned.list.map((w) => ({ id: w.id, creationMomentumHeight: w.creationMomentumHeight,
+      momentumSeconds: momentumSeconds(), halted: info.halted, allowKeyGen: info.allowKeyGen,
+      unsigned: unsigned.list.map((w) => ({ id: w.id, creationMomentumHeight: w.creationMomentumHeight, createdAt: timeOf(w.creationMomentumHeight),
         confirmationsToFinality: w.confirmationsToFinality, amount: w.amount.toString(), symbol: w.token?.symbol ?? '', decimals: w.token?.decimals ?? 8, chainId: w.chainId })),
       blocks, pillarsByProducer: pillars })
     bridge.healthAt = Date.now()
