@@ -65,6 +65,9 @@ try {
         const size = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }))
         assert(size.scrollWidth <= size.width, `Overflow: ${theme}/${width}/${route || 'bridge'}`)
         report.checks.push({ name: 'responsive layout', theme, route: route || 'bridge', ...size })
+        // A label hidden at this width leaves a link with nothing to read out.
+        assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('a[href], button')]
+          .filter((e) => e.checkVisibility() && !(e.getAttribute('aria-label') || e.innerText || e.title).trim()).map((e) => e.outerHTML.slice(0, 120))), [], `Unnamed control: ${width}/${route || 'bridge'}`)
       }
     }
   }
@@ -80,6 +83,22 @@ try {
   assert((await action()).disabled)
   await page.evaluate(() => { location.hash = '#/stats' }); await page.waitForSelector('[data-testid="orchestrator-state"]')
   assert(!(await page.evaluate(() => document.querySelector('main').textContent)).includes('Signing recently.')); check('unknown signing health blocks sends')
+  await fresh(); await amount('2'); await page.evaluate(() => { Object.assign(window.__fixture.bridge, { loaded: false, checking: true }) })
+  await page.waitForFunction(() => document.querySelector('[data-testid="bridge-status"]').textContent.includes('Checking'))
+  assert.equal(await page.$('[data-testid="down-banner"]'), null); assert((await action()).disabled)
+  await page.evaluate(() => { window.__fixture.bridge.checking = false }); await page.waitForSelector('[data-testid="down-banner"]')
+  assert((await action()).disabled); check('a first read shows as checking, a missing one as unavailable, and neither can send')
+  await fresh(); await page.evaluate(() => {
+    const b = window.__fixture.bridge
+    b.health.arrivals = [{ chainId: 1, hash: '0x' + 'ab'.repeat(32), logIndex: 7, amount: '100000000000', symbol: 'wZNN', decimals: 8, at: 1, ageSeconds: 90000 }]
+    b.unwrapsSince = { 1: null }; location.hash = '#/stats'
+  })
+  await page.waitForSelector('[data-testid="waiting"]')
+  assert.match(await page.$eval('[data-testid="waiting"]', (e) => e.textContent.replace(/\s+/g, ' ')), /1,000 ?wZNN ?from Ethereum.*25h/)
+  assert.match(await page.$eval('[data-testid="evm-side"]', (e) => e.textContent), /Ethereum not checked/)
+  await page.evaluate(() => { window.__fixture.bridge.unwrapsSince = { 1: window.__fixture.node.timestamp - 7200 } })
+  await page.waitForFunction(() => /Ethereum checked for the last 2h/.test(document.querySelector('[data-testid="evm-side"]').textContent))
+  check('an unwrap Zenon lacks is listed as waiting, and an unread chain is not called clear')
   await fresh(); await amount('2'); await page.evaluate(() => { window.__fixture.knobs.delayWallet = true })
   await page.click('[data-testid="bridge-action"]'); await page.waitForFunction(() => window.__fixture.sent.length === 1)
   assert(await page.$eval('input[aria-label="Amount"]', (e) => e.disabled), 'Amount must be frozen during wallet approval')
@@ -218,6 +237,19 @@ try {
   assert.equal(reviewed.original.state, 'unknown'); assert.equal(reviewed.original.hash, undefined); assert(reviewed.original.reviewedAt)
   assert.equal(reviewed.duplicateBlocked, true); assert.equal(reviewed.duplicateCalls, 0); assert.equal(reviewed.differentCalls, 1)
   check('hashless review uses the real cross-tab lock and retains unknown evidence across reload without repeating its request')
+  await clean()
+  await page.evaluate(() => {
+    const f = window.__fixture, send = { source: 'evm', chainId: 1, account: f.evm.account, kind: 'swap', payload: JSON.stringify({ to: '0x'+'34'.repeat(20), data: '0x1234', value: '0' }), createdAt: Math.floor(Date.now()/1000)-61 }
+    localStorage.setItem('bridge.operations.v1', JSON.stringify([
+      { ...send, id: 'sped-up-fixture', state: 'confirmed', hash: '0x'+'aa'.repeat(32), nonce: 5, replacedBy: '0x'+'bb'.repeat(32) },
+      { ...send, id: 'cancelled-fixture', state: 'replaced', hash: '0x'+'cc'.repeat(32), nonce: 6, replacedBy: '0x'+'dd'.repeat(32) }]))
+    f.restoreOperations(); location.hash = '#/activity'
+  })
+  await page.waitForSelector('[data-testid="operation-replaced"]')
+  const replacedText = await page.$eval('[data-testid="operation-replaced"]', (e) => e.textContent)
+  for (const part of ['Sped up', '0x'+'bb'.repeat(32), 'Cancelled', '0x'+'dd'.repeat(32)]) assert(replacedText.includes(part), `Replaced send does not show ${part}`)
+  assert.equal(await page.$('[data-testid="operation-recovery"]'), null)
+  check('a replaced send names the transaction that took its place and holds nothing back')
   await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))

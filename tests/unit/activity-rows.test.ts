@@ -105,3 +105,12 @@ describe('the row of an unwrap its wallet replaced', () => {
     expect(x.activity.items[0]).toMatchObject({ sourceTx: hash, status: { state: 'signing' } }); expect(x.pendingCount()).toBe(1)
   })
 })
+
+describe('a history that could not be read', () => {
+  it.each([[[102, 101], 'History changed while reading. Refresh.'], [[102, 102], 'History unavailable']] as const)('says what to do about counts of %o', async (counts, shown) => {
+    chain(null)
+    const x = await sentUnwrap({ ...zenon(), unwrapsTo: async (_address?: string, index = 0) => ({ count: counts[index], list: index ? [] : Array(100).fill({}) }) } as any)
+    await x.refreshActivity()
+    expect(x.activity.error).toBe(shown); expect(x.activity.readAt).toBe(0)
+  })
+})

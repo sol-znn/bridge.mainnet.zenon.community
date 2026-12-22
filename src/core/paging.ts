@@ -14,6 +14,14 @@ export async function mapLimit<T, R>(items: readonly T[], read: (item: T) => Pro
   return results
 }
 
+/** Entries arrived between two pages. Reading again settles it, unlike the other failures. */
+export class HistoryChangedError extends Error {
+  constructor() {
+    super('History changed while paging. Refresh to obtain a complete snapshot.')
+    this.name = 'HistoryChangedError'
+  }
+}
+
 /** Complete bounded history or an explicit error; never present a partial page as complete. */
 export async function allPages<T>(read: (index: number, size: number) => Promise<Page<T>>, current: () => boolean = () => true, size = 100): Promise<T[]> {
   const list: T[] = []
@@ -24,7 +32,7 @@ export async function allPages<T>(read: (index: number, size: number) => Promise
     const page = await read(index, size)
     if (!current()) throw new Error('Read context changed')
     if (!Number.isSafeInteger(page.count) || page.count < 0 || !Array.isArray(page.list) || page.list.length > size || page.count < page.list.length) throw new Error('Malformed history page')
-    if (expected !== undefined && page.count !== expected) throw new Error('History changed while paging. Refresh to obtain a complete snapshot.')
+    if (expected !== undefined && page.count !== expected) throw new HistoryChangedError()
     expected = page.count
     list.push(...page.list)
     if (list.length === expected) return list

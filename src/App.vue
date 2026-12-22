@@ -126,7 +126,7 @@ const status = computed(() => {
     <Starfield />
     <header class="bar sticky top-0 z-30">
       <div class="mx-auto flex h-[72px] max-w-6xl items-center gap-2 px-4 md:gap-5 md:px-8">
-        <a href="#/" class="brand" @click.prevent="go('bridge')">
+        <a href="#/" class="brand" aria-label="Bridge home" @click.prevent="go('bridge')">
           <img :src="zenonMark" width="30" height="30" alt="" />
           <span class="hidden text-[19px] font-semibold tracking-tight md:inline">Bridge</span>
         </a>

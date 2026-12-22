@@ -13,7 +13,7 @@ import { readClient } from '../evm/client.ts'
 import { bridgeAbi } from '../evm/abi.ts'
 import { wrapStatus, unwrapStatus, isAffiliateEntry, type Status } from '../core/status.ts'
 import type { UnwrapRequest, WrapRequest } from '../znn/api.ts'
-import { allPages, mapLimit } from '../core/paging.ts'
+import { allPages, HistoryChangedError, mapLimit } from '../core/paging.ts'
 import { isAddress, parseZts } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { parseEventLogs } from 'viem'
@@ -297,7 +297,7 @@ export function refreshActivity(): Promise<void> {
         save()
       }
     } catch (error) {
-      if (current()) { activity.error = error instanceof Error && error.message === 'History changed while paging' ? 'History changed while reading. Refresh.' : 'History unavailable'; activity.readAt = 0 }
+      if (current()) { activity.error = error instanceof HistoryChangedError ? 'History changed while reading. Refresh.' : 'History unavailable'; activity.readAt = 0 }
     } finally {
       if (current()) { active = null; activity.loading = false }
     }
