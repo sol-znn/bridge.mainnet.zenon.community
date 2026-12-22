@@ -109,7 +109,7 @@ Object.assign(syrius, {present:true,address:zAddress,chainId:1,nodeUrl:'wss://of
 Object.assign(evm,{account:eAddress,chainId:1,selected:markRaw({info:{uuid:'audit',name:'Offline audit wallet',rdns:'audit.invalid',icon:''},provider})})
 const pair = { tokenStandard:zts,tokenAddress:eAddress,bridgeable:true,redeemable:true,owned:true,minAmount:100000000n,feePercentage:300,redeemDelay:90,metadata:'' }
 Object.assign(bridge,{
-  loaded:true, info:{halted:false,allowKeyGen:false,metadata:'{}'}, meta:{},
+  loaded:true, checking:false, info:{halted:false,allowKeyGen:false,metadata:'{}'}, meta:{},
   orch:{estimatedMomentumTime:10,confirmationsToFinality:90,keyGenThreshold:3},
   networks:[{networkClass:2,chainId:1,name:'Ethereum',contractAddress:eContract,tokenPairs:[pair]}],
   routes:[{key:'1:ZNN',chainId:1,networkClass:2,networkName:'Ethereum',contract:eContract,pair,zts:token,

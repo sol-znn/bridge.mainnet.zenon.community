@@ -1,12 +1,13 @@
 // What the page says about the bridge, from reads of both chains.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope, nextTick } from 'vue'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { publicKeyToAddress } from 'viem/accounts'
 import { toBase64, toHex } from '../../src/znn/primitives.ts'
 
 const mock = vi.hoisted(() => ({ reader: {} as any }))
 vi.mock('../../src/evm/client.ts', () => ({ readClient: () => mock.reader }))
-const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', token = '0x' + '12'.repeat(20), contract = '0x' + '34'.repeat(20), account = '0x' + '56'.repeat(20)
+const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', token = '0x' + '12'.repeat(20), contract = '0xA98706106F7710d743186031be2245F33AceA106', account = '0x' + '56'.repeat(20)
 const pub = secp256k1.getPublicKey(Uint8Array.from([...Array(31).fill(0), 1]), false)
 const tss = publicKeyToAddress(('0x' + toHex(pub)) as `0x${string}`)
 const zToken = { name: 'Zenon', symbol: 'ZNN', tokenStandard: zts, decimals: 8 }
@@ -93,5 +94,86 @@ describe('ages and countdowns follow the chains, not the contracts', () => {
     expect((await prepare()).bridge.evmNetworks[1].blockTime).toBe(3)
     vi.resetModules(); mock.reader.getBlockNumber.mockResolvedValue(900n)
     expect((await prepare()).bridge.evmNetworks[1].blockTime).toBe(3)
+  })
+})
+
+function deferred<T>() { let resolve!: (v: T) => void, reject!: (e: Error) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
+describe('a refresh is not an outage', () => {
+  async function refreshing() {
+    const x = await prepare(); await x.loadHealth()
+    const networks = await x.a.networks(), gate = deferred<typeof networks>()
+    x.a.networks.mockReturnValue(gate.promise)
+    return { ...x, networks, gate, route: x.bridge.routes[0], said: () => [x.transferBlocker(), x.transferHealthWarning(), x.transferBlocker(x.bridge.routes[0], 'wrap'), x.bridge.loaded, x.bridgeDown()] }
+  }
+  const well = ['', '', '', true, false]
+  it('keeps the last read in force until the new one arrives', async () => {
+    const x = await refreshing(), readAt = x.bridge.readAt; expect(x.said()).toEqual(well)
+    vi.setSystemTime((NOW + 90) * 1000); x.node.timestamp = NOW + 90
+    const pending = x.loadBridge(); await nextTick(); expect(x.said()).toEqual(well); expect(x.bridge.readAt).toBe(readAt)
+    x.gate.resolve(x.networks); await pending; expect(x.said()).toEqual(well); expect(x.bridge.readAt).toBe(readAt + 90_000)
+  })
+  it('closes when the refresh fails, or when the last read has had its time', async () => {
+    const x = await refreshing(), pending = x.loadBridge()
+    vi.setSystemTime((NOW + 181) * 1000); x.node.timestamp = NOW + 181
+    expect(x.transferBlocker(x.route, 'wrap', true)).toBe('Bridge configuration unavailable')
+    vi.setSystemTime((NOW + 5) * 1000); x.node.timestamp = NOW + 5; expect(x.said()).toEqual(well)
+    x.gate.reject(new Error('no answer')); await pending
+    expect(x.transferBlocker(x.route, 'wrap', true)).toBe('Bridge configuration unavailable'); expect(x.bridgeDown()).toBe(true); expect(x.stillChecking()).toBe(false)
+  })
+  it('never carries a read over to another node', async () => {
+    const x = await refreshing()
+    x.node.epoch++; void x.loadBridge()
+    expect(x.bridge.loaded).toBe(false); expect(x.transferBlocker()).toBe('Bridge configuration unavailable')
+    x.gate.resolve(x.networks)
+  })
+  it('leaves Activity as it was read', async () => {
+    const x = await refreshing()
+    const { activity, refreshActivity, startActivity } = await import('../../src/state/activity.ts'), scope = effectScope()
+    scope.run(startActivity); await refreshActivity(); const readAt = activity.readAt; expect(readAt).toBeGreaterThan(0)
+    const pending = x.loadBridge(); await nextTick(); expect(activity.readAt).toBe(readAt); expect(activity.loading).toBe(false)
+    x.gate.resolve(x.networks); await pending; expect(activity.readAt).toBe(readAt); scope.stop()
+  })
+})
+
+describe('the first read', () => {
+  async function starting(a = zenon()) {
+    const { api, node } = await import('../../src/state/zenon.ts'), bridge = await import('../../src/state/bridge.ts'), scope = effectScope()
+    expect(bridge.stillChecking()).toBe(true)
+    api.value = a as any; Object.assign(node, { chainId: 1, conn: 'open', timestamp: NOW, height: HEIGHT })
+    scope.run(bridge.startBridge)
+    return { a, node, scope, ...bridge }
+  }
+  it('reads as checking, not as an outage, until health is known', async () => {
+    const a = zenon(), blocks = await a.bridgeBlocks(), gate = deferred<typeof blocks>(); a.bridgeBlocks.mockReturnValue(gate.promise)
+    const x = await starting(a)
+    expect(x.stillChecking()).toBe(true); expect(x.bridgeDown()).toBe(false)
+    await vi.waitFor(() => expect(x.bridge.healthLoading).toBe(true))
+    // Loaded, health not yet: a transfer stays blocked, the page says it is checking.
+    expect(x.transferBlocker()).toBe('Bridge health unavailable'); expect(x.stillChecking()).toBe(true)
+    gate.resolve(blocks); await vi.waitFor(() => expect(x.transferBlocker()).toBe('')); expect(x.bridge.checking).toBe(false); x.scope.stop()
+  })
+  it.each(['bridgeInfo', 'bridgeBlocks'] as const)('says so at once when %s fails', async (read) => {
+    const a = zenon(); a[read].mockRejectedValue(new Error('no answer'))
+    const x = await starting(a); await vi.waitFor(() => expect(x.bridge.checking).toBe(false))
+    expect(x.stillChecking()).toBe(false); expect(x.bridgeDown()).toBe(true); x.scope.stop()
+  })
+  it('gives up checking after 20 seconds, however often the node reconnects', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(NOW * 1000)
+    const a = zenon(); a.bridgeInfo.mockReturnValue(new Promise(() => {}))
+    const x = await starting(a)
+    for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(6_000); x.node.epoch++; expect(x.stillChecking()).toBe(true) }
+    await vi.advanceTimersByTimeAsync(2_001); expect(x.stillChecking()).toBe(false); expect(x.bridgeDown()).toBe(true); x.scope.stop()
+  })
+  it('still says halted while the rest is being read', async () => {
+    const a = zenon(), info = await a.bridgeInfo(); a.bridgeInfo.mockResolvedValue({ ...info, halted: true }); a.bridgeBlocks.mockReturnValue(new Promise(() => {}))
+    const x = await starting(a); await vi.waitFor(() => expect(x.bridge.loaded).toBe(true))
+    expect(x.bridge.checking).toBe(true); expect(x.stillChecking()).toBe(false); expect(x.bridgeDown()).toBe(true); x.scope.stop()
+  })
+  it('reads each part once, and again only when it is due', async () => {
+    const x = await starting(); await vi.waitFor(() => expect(x.bridge.checking).toBe(false))
+    const tick = async (seconds: number) => { vi.setSystemTime((NOW + seconds) * 1000); x.node.timestamp = NOW + seconds; x.node.tick++; await nextTick(); await new Promise((r) => setTimeout(r, 5)) }
+    const reads = () => [x.a.networks.mock.calls.length, x.a.unsignedWraps.mock.calls.length], [n, h] = reads()
+    await tick(12); await tick(60); expect(reads()).toEqual([n, h])
+    await tick(91); expect(reads()).toEqual([n + 1, h + 1]); x.scope.stop()
   })
 })

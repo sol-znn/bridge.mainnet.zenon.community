@@ -19,7 +19,7 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Modal from '../components/Modal.vue'
 import Terms from '../components/Terms.vue'
-import { bridge, momentumSeconds, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
+import { bridge, momentumSeconds, stillChecking, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
 import { api, node, syrius, sendBlock, connectSyrius, checkSyriusNetwork, wrongZenonChain, zenonChainMismatch, onBuildChain, SYRIUS_RELEASES } from '../state/zenon.ts'
 import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { referrer } from '../state/referral.ts'
@@ -600,7 +600,7 @@ const blocker = computed<string>(() => {
   // The banner's word, so the page says one thing about the same state.
   if (safety === 'Bridge is unavailable' && bridge.health?.state === 'down') return 'Bridge is stalled'
   if (safety === 'Bridge is paused') return bridge.info?.halted ? 'Bridge is halted' : 'New key in progress'
-  if (safety) return safety
+  if (safety) return stillChecking() ? 'Loading' : safety
   if (balance.value === null || dir.value === 'unwrap' && allowance.value === null) return 'Balance unavailable'
   return ''
 })

@@ -27,7 +27,7 @@ themselves.
 | `errors.test.ts` | Thrown errors as shown: viem's wallet rejection text becomes "Declined in wallet", wallet states name the remedy, a revert shows the contract's reason, anything else is one line of 80 characters |
 | `orchestrators.test.ts` | The health verdict: halted, key generation, stalled (mainnet as read on 2026-10-12), delayed, online, idle |
 | `momentums.test.ts` | Momentum times read, interpolated and bounded; a waiting request's age in real days where the contract's target says fewer |
-| `bridge-status.test.ts` | Ages, countdowns and block times as the chains run |
+| `bridge-status.test.ts` | Ages, countdowns and block times as the chains run; a refresh that keeps the last read until it arrives, fails or outlives its bound; a first read that shows as checking |
 | `validation.test.ts` | RPC schema bounds, exact identities and malformed/oversized values |
 | `rpc.test.ts` | HTTP/WebSocket lifecycle, paired responses, deadlines and disposal |
 | `safety.test.ts` | Context ownership, hard configuration guards, health override and economic rechecks |

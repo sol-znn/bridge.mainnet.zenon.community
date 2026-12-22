@@ -72,6 +72,8 @@ export interface EvmNetworkInfo {
 
 export const bridge = reactive({
   loaded: false,
+  /** Nothing has failed: the first answers about this node are still on their way. */
+  checking: true,
   error: '',
   info: null as BridgeInfo | null,
   meta: {} as BridgeMetadata,
@@ -159,7 +161,18 @@ let bridgeRequest = 0
 let healthRequest = 0
 let active: { api: ZenonApi; key: string; promise: Promise<void> } | null = null
 
+/** A first read taking longer than this is no longer "checking": the page says what is missing. */
+const CHECKING_MS = 20_000
+let checkingUntil: ReturnType<typeof setTimeout> | undefined
+function startChecking() {
+  bridge.checking = true
+  clearTimeout(checkingUntil)
+  checkingUntil = setTimeout(() => { bridge.checking = false }, CHECKING_MS)
+}
+
 export function invalidateBridge() {
+  // Reconnecting over and over to a node that is down stays one wait, and ends.
+  if (bridge.loaded) startChecking()
   bridgeRequest++
   healthRequest++
   active = null
@@ -174,8 +187,9 @@ export function loadBridge(): Promise<void> {
   const request = ++bridgeRequest
   healthRequest++
   bridge.healthLoading = false
-  bridge.loaded = false
-  bridge.healthAt = 0
+  // A refresh keeps what it is refreshing: the last read stands, no longer than
+  // READ_TTL_MS, until this one arrives or fails.
+  if (bridge.context !== key) { bridge.loaded = false; bridge.healthAt = 0 }
   const current = () => request === bridgeRequest && api.value === a && nodeContext() === key
   const promise = (async () => {
     try {
@@ -205,7 +219,7 @@ export function loadBridge(): Promise<void> {
       Object.assign(bridge, { info, orch, networks, routes, meta: parseMetadata(info.metadata), evmNetworks: nets,
         loaded: true, readAt: Date.now(), context: key, error: '' })
     } catch (err) {
-      if (current()) { bridge.loaded = false; bridge.error = err instanceof Error ? err.message : 'Bridge read failed' }
+      if (current()) { bridge.loaded = false; bridge.checking = false; bridge.error = err instanceof Error ? err.message : 'Bridge read failed' }
     } finally {
       if (current()) active = null
     }
@@ -231,11 +245,12 @@ export async function loadHealth() {
         confirmationsToFinality: w.confirmationsToFinality, amount: w.amount.toString(), symbol: w.token?.symbol ?? '', decimals: w.token?.decimals ?? 8, chainId: w.chainId })),
       blocks, pillarsByProducer: pillars })
     bridge.healthAt = Date.now()
+    bridge.checking = false
     bridge.healthError = ''
     bridge.unsignedCount = unsigned.count
     bridge.healthSampled = unsigned.count > unsigned.list.length
   } catch (err) {
-    if (current()) { bridge.healthAt = 0; bridge.healthError = err instanceof Error ? err.message : 'Health read unavailable' }
+    if (current()) { bridge.healthAt = 0; bridge.checking = false; bridge.healthError = err instanceof Error ? err.message : 'Health read unavailable' }
   } finally {
     if (current()) bridge.healthLoading = false
   }
@@ -247,10 +262,13 @@ export function transferHealthWarning(): string {
   return bridge.health.state === 'unknown' || isDown(bridge.health.state) ? 'Bridge is unavailable' : ''
 }
 
+/** The configuration was read from this node, and not too long ago to act on. */
+export const configCurrent = () => bridge.loaded && bridge.context === nodeContext() && !!bridge.readAt && Date.now() - bridge.readAt <= READ_TTL_MS
+
 /** The explicit health opt-in never overrides configuration, identity or halt checks. */
 export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', sendWhileDown = false): string {
   void node.tick
-  if (!bridge.loaded || bridge.context !== nodeContext() || !bridge.readAt || Date.now() - bridge.readAt > READ_TTL_MS) return 'Bridge configuration unavailable'
+  if (!configCurrent()) return 'Bridge configuration unavailable'
   if (!nodeIsCurrent()) return 'Node is not current'
   if (bridge.info?.halted || bridge.info?.allowKeyGen) return 'Bridge is paused'
   if (route) {
@@ -261,19 +279,26 @@ export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', se
   return sendWhileDown ? '' : transferHealthWarning()
 }
 
-export const bridgeDown = () => Boolean(transferBlocker())
+/** Blockers that say something is unread, not that something is wrong. */
+const UNREAD = ['Bridge configuration unavailable', 'Node is not current', 'Bridge health unavailable']
+/** For what the page shows. A transfer stays blocked by transferBlocker either way. */
+export const stillChecking = () => bridge.checking && UNREAD.includes(transferBlocker())
+
+export const bridgeDown = () => Boolean(transferBlocker()) && !stillChecking()
 
 export function startBridge() {
-  const first = async () => { await loadBridge(); if (bridge.loaded && node.height) await loadHealth() }
+  startChecking()
+  let lastFull = 0
+  const first = async () => { lastFull = Date.now(); await loadBridge(); if (bridge.loaded && node.height) await loadHealth() }
   watch(() => [api.value, node.epoch, node.url, node.chainId], () => {
     invalidateBridge()
     if (api.value) void first()
   }, { immediate: true, flush: 'sync' })
-  let lastFull = 0, healthAt = 0
   watch(() => node.tick, () => {
+    if (active) return
     const now = Date.now()
-    if ((!bridge.loaded || now - lastFull > 90_000) && !active) { lastFull = now; void first() }
-    else if (bridge.loaded && !bridge.healthLoading && (!bridge.healthAt || now - healthAt > 120_000)) { healthAt = now; void loadHealth() }
+    if (!bridge.loaded || now - lastFull > 90_000) void first()
+    else if (!bridge.healthLoading && now - bridge.healthAt > 120_000) void loadHealth()
   })
 }
 

@@ -88,7 +88,7 @@ watch(
         <button v-if="canShare" class="btn btn-sm !px-3" aria-label="Share" @click="share"><Share2 :size="15" /></button>
       </div>
       <div class="flex flex-wrap gap-2 text-sm text-dim">
-        <span v-if="!bridge.loaded">Program unavailable</span>
+        <span v-if="!bridge.loaded">{{ bridge.checking ? 'Checking' : 'Program unavailable' }}</span>
         <span v-else-if="!programs.length">No program running</span>
         <span v-for="p in programs" :key="p.name" class="chip chip-dim">{{ p.name }}: {{ p.tokens.join(', ') || 'none' }}</span>
       </div>

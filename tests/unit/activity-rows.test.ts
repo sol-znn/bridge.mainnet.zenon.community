@@ -9,7 +9,7 @@ import { bridgeAbi } from '../../src/evm/abi.ts'
 
 const mock = vi.hoisted(() => ({ reader: {} as any }))
 vi.mock('../../src/evm/client.ts', () => ({ readClient: () => mock.reader }))
-const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', token = '0x' + '12'.repeat(20), contract = '0x' + '34'.repeat(20), account = '0x' + '56'.repeat(20)
+const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', token = '0x' + '12'.repeat(20), contract = '0xA98706106F7710d743186031be2245F33AceA106', account = '0x' + '56'.repeat(20)
 const recipient = formatAddress(Uint8Array.from([0, ...Array(19).fill(7)]))
 const hash = '0x' + 'ab'.repeat(32), other = '0x' + 'ee'.repeat(32), blockHash = '0x' + 'cd'.repeat(32)
 const pub = secp256k1.getPublicKey(Uint8Array.from([...Array(31).fill(0), 1]), false)

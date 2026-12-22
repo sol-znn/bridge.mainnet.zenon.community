@@ -33,6 +33,8 @@ Routes use network class, EVM chain, bridge contract, Zenon token standard and E
 
 A request names the height it was made at, not the time. Its age comes from that momentum's own timestamp, and countdowns from the measured pace. The contracts' figures (10 seconds per momentum, 3 seconds per BNB Chain block) are targets from when they were set: on 2026-12-22 the first made a 109 day wait read as 89, the second a 2 minute finality as 13.
 
+A refresh on the same node keeps the last read in force until the new one arrives, fails or that read's 180 seconds are over; a failed one closes transfers at once. Once a node is picked, its first read shows as "Checking" for at most twenty seconds, reconnects included, and then as what is missing. This only changes what the page shows: a transfer needs both reads either way.
+
 Changing nodes, chains, accounts or providers invalidates current action readiness. An old response cannot populate a new scope. Failed history reads retain dated rows with an explicit error. Known unresolved operations are reconciled independently of address-history availability. Amounts use integer arithmetic; ambiguous comma separators and excess precision are refused.
 
 ## Which node

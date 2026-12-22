@@ -29,7 +29,6 @@ async function loadExtras() {
   const current = () => mounted && generation === request && a === api.value && context === nodeContext()
   if (!a || !bridge.loaded) return
   loading.value = true
-  extrasReadAt.value = 0
   try {
     const zts = [...new Set(bridge.routes.map((r) => r.pair.tokenStandard))]
     const [w, u, sec, liq, feeList] = await Promise.all([
@@ -56,19 +55,25 @@ async function loadExtras() {
 onMounted(() => {
   if (bridge.loaded) void loadExtras()
 })
+// Another node's figures are not this one's. A refresh on the same node
+// replaces them when it arrives, and leaves them if it fails.
 watch(
-  () => [bridge.loaded, nodeContext()],
+  nodeContext,
   () => {
     request++
     totals.value = null; security.value = null; liquidity.value = null; fees.value = {}; extrasReadAt.value = 0; loading.value = false
-    if (bridge.loaded) void loadExtras()
   },
   { flush: 'sync' },
 )
+watch(() => bridge.readAt, (at) => { if (at) void loadExtras() })
 
+const refreshing = ref(false)
 async function refresh() {
-  await loadBridge()
-  await Promise.all([loadHealth(), loadExtras()])
+  refreshing.value = true
+  try {
+    await loadBridge()
+    await loadHealth()
+  } finally { refreshing.value = false }
 }
 
 const h = computed(() => bridge.health)
@@ -85,6 +90,7 @@ const momentumTarget = computed(() => bridge.orch?.estimatedMomentumTime || 10)
 // derivation samples recent blocks: it sees signing, not readiness.
 const verdict = computed(() => {
   const s = h.value?.state
+  if (!s && bridge.checking) return 'Checking.'
   if (h.value?.message) return h.value.message
   if (s === 'online') return 'Signing recently.'
   if (s === 'idle') return 'No signing lately.'
@@ -114,8 +120,8 @@ function blockPace(chainId: number) {
   <section class="rise grid grid-cols-1 gap-6">
     <div class="flex items-center gap-3">
       <h1 class="text-2xl font-semibold">Status</h1>
-      <button class="btn btn-ghost btn-sm" aria-label="Refresh" :disabled="loading || bridge.healthLoading" @click="refresh">
-        <RefreshCw :size="15" :class="{ spin: loading || bridge.healthLoading }" />
+      <button class="btn btn-ghost btn-sm" aria-label="Refresh" :disabled="refreshing || loading || bridge.healthLoading" @click="refresh">
+        <RefreshCw :size="15" :class="{ spin: refreshing || loading || bridge.healthLoading }" />
       </button>
     </div>
 
@@ -128,8 +134,8 @@ function blockPace(chainId: number) {
           <span v-else class="skeleton h-6 w-20" />
         </div>
         <p class="mt-2 text-[15px]" :class="h?.message ? 'text-fg' : 'text-soft'">{{ verdict }}</p>
-        <p v-if="bridge.healthError || !bridge.healthAt" class="mt-2 text-sm text-warn">Health unavailable. Showing the last read.</p>
-        <p v-else class="mt-2 text-xs text-dim" :title="iso(bridge.healthAt)">
+        <p v-if="bridge.healthError || (!bridge.healthAt && !bridge.checking)" class="mt-2 text-sm text-warn">Health unavailable.{{ h ? ' Showing the last read.' : '' }}</p>
+        <p v-else-if="bridge.healthAt" class="mt-2 text-xs text-dim" :title="iso(bridge.healthAt)">
           Read {{ ago(bridge.healthAt / 1000, now) }} · 300 blocks scanned · {{ bridge.healthSampled ? 'unsigned sampled' : 'all unsigned read' }}
         </p>
       </div>
