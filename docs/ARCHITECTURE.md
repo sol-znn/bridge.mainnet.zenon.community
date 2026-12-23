@@ -307,8 +307,9 @@ answers, or only one kind has, a banner says so. A pair with no route reads
 What changes on the page for a swap: Syrius is not asked for, the bridge's
 terms are not asked for, the time shown is the quote's (seconds, not the
 bridge's half hour), the recipient is an EVM address and can still be a custom
-one, the bridge-down block does not apply, and the details list the route, the
-minimum received and the fee in dollars.
+one, the bridge-down block does not apply, the details list the route, the
+minimum received and the fee in dollars, and the form says when the swap costs
+more than fees ([below](#prices)).
 
 Either amount can be typed. Typing the amount to receive fills in the amount
 to send. On a bridge leg that is the fee or bonus worked backwards: the
@@ -337,10 +338,23 @@ separate canonical evidence.
 Both amounts carry a dollar estimate, and the details list each token's price.
 `fetchPrice` in `src/core/swap.ts` reads LI.FI's token list (`/token`, 100
 lookups a minute unkeyed), kept for five minutes per token. A Zenon token is
-priced by the EVM token the bridge pairs it with: ZNN by wZNN. A token LI.FI
-does not list shows no estimate. Nothing is quoted, limited or sent by these
-numbers.
+priced by the EVM token the bridge pairs it with on Ethereum, whichever chain
+it goes to: ZNN by wZNN there. wZNN on BNB Chain has next to no market, and on
+2026-12-23 the list had it at $0.0000000001 and, hours later, at ten times ZNN.
+A token LI.FI does not list shows no estimate. Nothing is quoted, limited or
+sent by these numbers.
 
+A swap compares its two sides, and there the list will not do for a token with
+a pool or two. That day it had wZNN 3% too high and wQSR at three times what the
+pools paid, and Across valued wQSR the same. So in a swap a token is priced by
+its pools: `fetchPoolPrice` asks KyberSwap what a hundredth of the
+chain's coin buys and what that is worth. Coins stay with the list. A token
+KyberSwap gives no figure for shows no estimate in a swap.
+
+The difference between the two sides is what the swap costs, whichever router
+quoted it. The form shows it from 1% on and warns from 5% on. Small swaps cost
+0.1% to 0.9% that day, 1 ETH into wZNN 5% and 5 ETH 21%. The warning holds
+nothing back: the minimum received is what the transaction itself enforces.
 
 ## Router qualification boundary
 

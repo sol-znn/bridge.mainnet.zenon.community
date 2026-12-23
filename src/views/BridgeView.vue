@@ -14,7 +14,7 @@
 // A toggle at the top picks which of the two the form does. Bridge, the
 // default, offers only Zenon to EVM and back; Swap offers only EVM assets.
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { ArrowDownUp, ChevronDown, Clock, Fuel, Gift, Plus, Loader2, SlidersHorizontal, Zap } from '@lucide/vue'
+import { ArrowDownUp, ChevronDown, Clock, Fuel, Gift, Plus, Loader2, SlidersHorizontal, TrendingDown, Zap } from '@lucide/vue'
 import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Modal from '../components/Modal.vue'
@@ -40,7 +40,7 @@ import { wrapFee, wrapReceive, unwrapReceive, wrapAmountFor, unwrapAmountFor, ro
 import { payoutBlocker } from '../core/payout.ts'
 import { usableReferrer, recipientString } from '../core/referral.ts'
 import { requestPlasma } from '../core/plasmaBot.ts'
-import { NATIVE, assetKey, fetchPrice, fetchQuote, fetchStatus, inputGuess, isNative, quoteForOutput, requestKey, sameAsset, swapEstimate, usdValue, type Provider, type Quote, type SwapAsset } from '../core/swap.ts'
+import { LOSS_SHOWN, LOSS_WARNED, NATIVE, assetKey, fetchPoolPrice, fetchPrice, fetchQuote, fetchStatus, inputGuess, isNative, quoteForOutput, requestKey, sameAsset, swapEstimate, usdValue, valueLost, type Provider, type Quote, type SwapAsset } from '../core/swap.ts'
 import { watchAsset } from '../wallet/eip6963.ts'
 import { config, evmChain, evmTxUrl } from '../config.ts'
 
@@ -510,26 +510,43 @@ const estimate = computed(() => {
 // on Zenon by the wZNN the bridge pairs it with. Nothing is sent by these.
 const prices = ref<Record<string, { usd: number | null; at: number }>>({})
 const routeAsset = (r: Route | undefined): SwapAsset | null => (r?.evm ? { chainId: r.chainId, address: r.pair.tokenAddress, symbol: r.evm.symbol, decimals: r.evm.decimals } : null)
-const srcPriced = computed(() => (dir.value === 'swap' ? swapFrom.value : routeAsset(route.value)))
-const dstPriced = computed(() => (dir.value === 'swap' ? swapTo.value : routeAsset(route.value)))
+// Every form of a Zenon token is priced by the one on the first swap chain that
+// lists it, where it trades. wZNN on BNB Chain has no market to speak of, and
+// the price list put it at $0.0000000001 and at ten times ZNN on one day. With
+// that form unread there is no price, rather than another chain's.
+function pricedBy(a: SwapAsset | null): SwapAsset | null {
+  const zts = bridge.routes.find((r) => sameAsset(routeAsset(r), a))?.pair.tokenStandard
+  if (!zts) return a
+  const forms = (config.swap?.chains ?? []).map((id) => bridge.routes.find((r) => r.chainId === id && r.pair.tokenStandard === zts))
+  return routeAsset(forms.find((r) => r))
+}
+// A swap compares its two sides, so there a token is priced by its pools and
+// not by the list, which is kept apart: it is good enough for one amount.
+const byPools = (a: SwapAsset) => dir.value === 'swap' && !isNative(a)
+const priceKey = (a: SwapAsset) => (byPools(a) ? 'pools:' : '') + assetKey(a)
+const srcPriced = computed(() => pricedBy(dir.value === 'swap' ? swapFrom.value : routeAsset(route.value)))
+const dstPriced = computed(() => pricedBy(dir.value === 'swap' ? swapTo.value : routeAsset(route.value)))
 watch(
   [srcPriced, dstPriced],
   (list) => {
     if (!config.swap) return
     for (const a of list) {
       if (!a) continue
-      const k = assetKey(a)
+      const k = priceKey(a)
       if (prices.value[k] && Date.now() - prices.value[k].at < 300_000) continue
       prices.value[k] = { usd: prices.value[k]?.usd ?? null, at: Date.now() }
-      void fetchPrice(config.swap, a).then((usd) => (prices.value[k] = { usd: usd ?? prices.value[k]?.usd ?? null, at: Date.now() }))
+      void (byPools(a) ? fetchPoolPrice : fetchPrice)(config.swap, a).then((usd) => (prices.value[k] = { usd: usd ?? prices.value[k]?.usd ?? null, at: usd ? Date.now() : 0 }))
     }
   },
   { immediate: true },
 )
-const srcPrice = computed(() => (srcPriced.value ? (prices.value[assetKey(srcPriced.value)]?.usd ?? null) : null))
-const dstPrice = computed(() => (dstPriced.value ? (prices.value[assetKey(dstPriced.value)]?.usd ?? null) : null))
+const srcPrice = computed(() => (srcPriced.value ? (prices.value[priceKey(srcPriced.value)]?.usd ?? null) : null))
+const dstPrice = computed(() => (dstPriced.value ? (prices.value[priceKey(dstPriced.value)]?.usd ?? null) : null))
 const srcUsd = computed(() => (srcPrice.value && amount.value ? usdValue(amount.value, decimals.value, srcPrice.value) : null))
 const dstUsd = computed(() => (dstPrice.value && receive.value ? usdValue(receive.value, dstDecimals.value, dstPrice.value) : null))
+// What a swap costs beyond rounding. The bridge takes its fee in the open instead.
+const lost = computed(() => (dir.value === 'swap' ? valueLost(srcUsd.value, dstUsd.value) : null))
+const lostText = computed(() => (lost.value !== null && lost.value >= LOSS_SHOWN ? `${(lost.value * 100).toFixed(lost.value < 0.1 ? 1 : 0)}%` : ''))
 
 // A chain's coin also pays for the transaction, so Max leaves enough for a
 // router swap at twice the current gas price. One fixed reserve was too little
@@ -913,7 +930,10 @@ const busy = computed(() => sending.value || approving.value || syrius.busy || e
           <span v-if="editingRecipient" class="chip chip-dim !h-5">Custom</span>
         </template>
         <span v-else>Connect a wallet to receive</span>
-        <span v-if="dstUsd" data-testid="bridge-to-usd" class="mono ml-auto shrink-0">{{ formatUsd(dstUsd) }}</span>
+        <span v-if="dstUsd" class="mono ml-auto shrink-0">
+          <span data-testid="bridge-to-usd">{{ formatUsd(dstUsd) }}</span>
+          <span v-if="lostText" data-testid="swap-lost" class="ml-1.5" :class="{ 'text-warn': lost! >= LOSS_WARNED }" title="Less than you send">−{{ lostText }}</span>
+        </span>
       </div>
     </div>
 
@@ -930,6 +950,7 @@ const busy = computed(() => sending.value || approving.value || syrius.busy || e
         <Loader2 v-if="plasmaBusy" :size="14" class="spin" /><Zap v-else :size="14" />Get plasma
       </button>
     </div>
+    <div v-if="lost !== null && lost >= LOSS_WARNED" class="note warn" data-testid="swap-cost"><TrendingDown :size="15" />This swap costs {{ lostText }} of its value.</div>
     <div v-if="bonus" class="note new"><Gift :size="15" />Referral bonus: +1% on arrival.</div>
 
     <button data-testid="bridge-action" class="btn btn-plasma btn-block mt-2 !min-h-[58px] text-center text-[17px] !whitespace-normal" :disabled="!actionable || busy" @click="onAction">

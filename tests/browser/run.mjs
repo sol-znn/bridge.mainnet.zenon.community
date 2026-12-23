@@ -362,6 +362,23 @@ try {
   assert.equal(durableSwap.payload, swapRecord.payload)
   assert.equal(durableSwap.hash, swapRecord.hash)
   check('swap late wallet response preserves the original account, value, payload and hash')
+  await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForSelector('[data-testid="mode-swap"]')
+  await page.evaluate(() => window.__fixture.addBnbRoute(0n)); await toBnb(); await amount('10')
+  await page.waitForSelector('[data-testid="bridge-from-usd"]')
+  assert.equal(await page.$eval('[data-testid="bridge-from-usd"]', (e) => e.textContent), '$10.00'); check('ZNN is worth the same whichever chain it goes to')
+  // 0.1 ETH at $1 buys one wZNN here, whatever the list says a wZNN is worth.
+  const cost = async (poolUsd) => {
+    await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForSelector('[data-testid="mode-swap"]')
+    await page.evaluate((usd) => { window.__fixture.knobs.poolUsd = usd }, poolUsd)
+    await page.click('[data-testid="mode-swap"]'); await amount('0.1')
+    await page.waitForFunction((settled) => document.querySelector('[data-testid="swap-via"]').textContent.includes('KyberSwap') && !!document.querySelector('[data-testid="bridge-to-usd"]') === settled, {}, Number(poolUsd) > 0)
+    return page.evaluate(() => ['bridge-from-usd', 'bridge-to-usd', 'swap-lost', 'swap-cost'].map((id) => document.querySelector(`[data-testid="${id}"]`)?.textContent.trim() ?? ''))
+  }
+  assert.deepEqual(await cost('0.0995'), ['$0.1', '$0.0995', '', ''])
+  assert.deepEqual(await cost('0.097'), ['$0.1', '$0.097', '−3.0%', ''])
+  assert.deepEqual(await cost('0.079'), ['$0.1', '$0.079', '−21%', 'This swap costs 21% of its value.'])
+  assert.deepEqual(await cost('0'), ['$0.1', '', '', ''])
+  check('a swap says what it costs by what the pools say a token is worth, warns when that is more than fees, and claims nothing without a price')
   assert.deepEqual(report.errors, []); console.log(`${report.checks.length} browser checks passed with ${report.browserVersion}`)
 } catch (error) { report.errors.push(error.stack || String(error)); process.exitCode = 1 }
 finally {

@@ -3,6 +3,7 @@ import {
   NATIVE,
   acrossUrl,
   checkRouters,
+  fetchPoolPrice,
   fetchPrice,
   fetchQuote,
   fetchStatus,
@@ -17,6 +18,7 @@ import {
   sameAsset,
   swapEstimate,
   usdValue,
+  valueLost,
   type QuoteRequest,
   type SwapConfig,
 } from '../../src/core/swap.ts'
@@ -155,6 +157,30 @@ describe('swap quotes', () => {
     expect(parseKyber(cfg, req(), {})).toEqual({ ok: false, message: 'No route' })
     expect(parseAcross(cfg, req(), { message: 'No bridge routes found' })).toEqual({ ok: false, message: 'No bridge routes found' })
     expect(parseLifi(cfg, req(), {})).toEqual({ ok: false, message: 'No route' })
+  })
+})
+
+describe('what a swap costs', () => {
+  // Recorded 2026-12-23: 0.01 ETH into wQSR, which LI.FI's list had at $0.0576 the same hour.
+  const pool = (o: object = {}) => ({ data: { routeSummary: { amountOut: '82983300000', amountOutUsd: '15.04', ...o } } })
+  it('prices a token by what a small buy of it is worth, not by the list', async () => {
+    const f = respond({ '/ethereum/api/v1/routes?': { body: pool() } }), wqsr = { ...wznn, address: '0x96546afe4a21515a3a30cd3fd64a70eb478dc174', symbol: 'wQSR' }
+    expect(await fetchPoolPrice(cfg, wqsr, as(f))).toBeCloseTo(0.018124, 6)
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(Object.fromEntries(new URL(String(f.mock.calls[0][0])).searchParams)).toEqual({ tokenIn: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', tokenOut: wqsr.address, amountIn: '10000000000000000' })
+  })
+  it('has no price where the pools give none', async () => {
+    for (const body of [pool({ amountOutUsd: '0' }), pool({ amountOutUsd: undefined }), pool({ amountOut: '0' }), pool({ amountOut: 'n/a' }), { data: {} }, {}]) {
+      expect(await fetchPoolPrice(cfg, wznn, as(respond({ routes: { body } })))).toBeNull()
+    }
+    expect(await fetchPoolPrice(cfg, wznn, as(respond({ routes: { status: 429, body: pool() } })))).toBeNull()
+    expect(await fetchPoolPrice(cfg, wznn, as(vi.fn(async () => { throw new Error('offline') })))).toBeNull()
+  })
+  it('is the share of the value that does not arrive, and unknown without both prices', () => {
+    expect(valueLost(7579.97, 5992.51)).toBeCloseTo(0.2094, 4)
+    expect(valueLost(100, 103)).toBeCloseTo(-0.03)
+    expect(valueLost(null, 1)).toBeNull()
+    expect(valueLost(1, null)).toBeNull()
   })
 })
 
@@ -302,6 +328,8 @@ describe('swap status, time and price', () => {
     expect(formatUsd(1234.5)).toBe('$1,234.50')
     expect(formatUsd(0.158077871)).toBe('$0.1581')
     expect(formatUsd(0)).toBe('$0')
+    expect(formatUsd(0.0000012346)).toBe('$0.000001235')
+    expect(formatUsd(1e-9)).toBe('<$0.000001')
   })
   it('tells assets apart by chain and address, not by case', () => {
     expect(isNative(eth)).toBe(true)

@@ -35,7 +35,7 @@ window.fetch = async (input, init) => {
   const url = String(input)
   if (/^https:\/\/(aggregator-api\.kyberswap\.com|app\.across\.to|li\.quest)\//.test(url)) {
     const body = url.includes('/route/build') ? { data: { amountOut: '100000000', data: '0xe21fd0e9', routerAddress: config.swap!.kyber.router, transactionValue: '100000000000000000' } } :
-      url.includes('/routes?') ? { data: { routeSummary: {} } } : url.includes('/token?') ? { priceUSD: '1' } :
+      url.includes('/routes?') ? { data: { routeSummary: { amountOut: '100000000', amountOutUsd: knobs.poolUsd } } } : url.includes('/token?') ? { priceUSD: new URL(url).searchParams.get('token') === bnbToken ? '0.0000000001' : '1' } :
       url.includes('/chains') ? { chains: [{ id: 1 }] } : url.includes('/available-routes') ? [{ originChainId: 1 }] : { status: 'pending' }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   }
@@ -44,7 +44,7 @@ window.fetch = async (input, init) => {
 config.evm[1].rpc='http://127.0.0.1:5195/fixture-rpc'
 const knobs = { failBalances: false, receiptReverted: false, delayWallet: false, delayConnect:false, allowance: 0n, failPool:false, wrongPool:false,
   lpIncrease: false, lpBalance: 1000n, failProgram:false, haltedProgram:false, programRewards:false, stakeCount:0, reward:0n, delayEvmWallet:false,
-  tss: '0x'+'99'.repeat(20), wraps: [] as any[], redeems: {} as Record<string, [bigint, string]>, refuseHistory:false }
+  tss: '0x'+'99'.repeat(20), wraps: [] as any[], redeems: {} as Record<string, [bigint, string]>, refuseHistory:false, poolUsd:'0.1' }
 const provider = {
   request: async (req: any): Promise<any> => {
     evmRequests.push(req)

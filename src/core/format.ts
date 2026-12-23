@@ -69,9 +69,10 @@ export function percent(numerator: number, denominator: number, digits = 2): str
   return `${((numerator / denominator) * 100).toFixed(digits).replace(/\.?0+$/, '')}%`
 }
 
-/** A dollar estimate: cents above a dollar, four significant figures below. */
+/** A dollar estimate: cents above a dollar, four significant figures below, and never an exponent. */
 export function formatUsd(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '$0'
+  if (value < 1e-6) return '<$0.000001'
   if (value >= 1) return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   return `$${Number(value.toPrecision(4))}`
 }
