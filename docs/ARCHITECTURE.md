@@ -17,7 +17,7 @@ flowchart LR
 
 Node epochs and API ownership distinguish a retired connection from the active one. A subscribed momentum can contain only hash/height; its full timestamp and chain identity are fetched and validated before committing. Disconnect cancels RPC waiters, HTTP requests, polling and reconnection. A call has one whole twenty-second deadline.
 
-Routes use network class, EVM chain, bridge contract, Zenon token standard and EVM token address as their identity. Configuration and health reads commit atomically only for their captured context. Missing EVM metadata, chain identity, halted contracts, key or decimal mismatches close the route. Unknown, stale or down health warns and blocks by default. The Advanced send-while-down opt-in retains the owner's existing product policy; it cannot override configuration, node freshness, identity, halted contracts or route permissions. Changing account, provider, route, node or the health warning resets that consent, including before a delayed wallet prompt.
+Routes use network class, EVM chain, bridge contract, Zenon token standard and EVM token address as their identity. Configuration and health reads commit atomically only for their captured context. Missing EVM metadata, chain identity, halted contracts, key or decimal mismatches close the route, and so does an EVM bridge with [nothing to pay out](#what-can-be-redeemed). Unknown, stale or down health warns and blocks by default. The Advanced send-while-down opt-in retains the owner's existing product policy; it cannot override configuration, node freshness, identity, halted contracts, route permissions or what the EVM bridge can pay. Changing account, provider, route, node or the health warning resets that consent, including before a delayed wallet prompt.
 
 | Read | Scope and bound |
 |---|---|
@@ -25,11 +25,13 @@ Routes use network class, EVM chain, bridge contract, Zenon token standard and E
 | Bridge configuration and health | Captured node context; safety lifetime 180 seconds |
 | Address history | Stable count, up to 100 pages of 100 records; four reads per history family |
 | Network/token metadata | Two network tasks and two token tasks per network |
-| Redeem state | Current reader chain, exact ID, fresh EVM head; unread state is unavailable |
+| Redeem state | Current reader chain and signing key, exact ID, fresh EVM head; unread state is unavailable |
 | Health observation | At most 100 unsigned requests and 300 recent bridge blocks; sample bounds visible |
 | Pool/stake data | Captured account/provider/node/program identity; fresh read before signing |
 
 Changing nodes, chains, accounts or providers invalidates current action readiness. An old response cannot populate a new scope. Failed history reads retain dated rows with an explicit error. Known unresolved operations are reconciled independently of address-history availability. Amounts use integer arithmetic; ambiguous comma separators and excess precision are refused.
+
+One address the node refuses does not hide the others. go-zenon answers "unknown network" for the whole history of a recipient with a single unwrap from a network it no longer lists, however often it is asked. Such an address is named above the list, its rows are left out, and an unwrap this browser sent to it is still read by its own hash. Any other failure may pass, and stays the whole read's: the last rows are kept, with the error.
 
 ## Which node
 
@@ -144,6 +146,42 @@ Every write is signed by the user's wallet.
 
 A redeem simulates first, so bridge.sol's revert reason ("not redeemable yet",
 "nonce already redeemed") is shown instead of a failed transaction.
+
+## What can be redeemed
+
+A signed wrap is not always one the EVM bridge will pay. The page works that
+out before it offers a button, from what `redeem` in bridge.sol looks at:
+
+| The contract | So the page | Shown |
+|---|---|---|
+| Takes a first redeem only with a signature by the key it holds now (`tss`) | Recovers the signer of every request without a first redeem (`src/core/wrapSignature.ts`) and compares | Needs new signature |
+| Asks for no signature in the second redeem, only for the same parameters | Leaves a request past its first redeem as it is | Finish |
+| Mints a token it owns, and pays any other from its own balance, in the second redeem | Reads that balance with the route and compares it with the amount (`src/core/payout.ts`) | Bridge lacks funds; before the first redeem, Redeem and a note |
+| Closes a revoked request as it does a finished one, with the largest block number, but has recorded no parameters if there was no first redeem | Reads both fields of `redeemsInfo` | Revoked |
+
+Only Redeem and Finish are the user's to do. The others have no button and do
+not count under Needs you, and the two that can still change say what they wait
+for. A first redeem is worth doing even while the bridge is short: past it the
+contract asks for no signature, so a new key cannot stop the request.
+
+go-zenon takes a new signature for a request that already has one
+(`UpdateWrapRequest`), which is how an old one is brought back. While Zenon has
+a new key and the contract has yet to take it, a request signed by the new one
+reads as unavailable: there is nothing to sign again. On 2026-12-23 the page
+said of all 75 mainnet requests still open what the contracts answered to a
+simulated `redeem`: 62 were signed by one of two earlier keys, 12 could be
+finished, and one on BNB Chain could not be paid.
+
+The same balance decides whether a wrap may be sent. Where the bridge cannot
+pay even the smallest one, Status shows the direction as closed and the form
+says why before it asks for anything. An amount above the balance is refused
+too, and compared with the last read once more right before the wallet prompt.
+
+Three limits. A request revoked after its first redeem looks finished; only the
+contract's logs tell the two apart. The balance is not set aside: requests
+already waiting have a claim on it that the page does not add up. And `redeem`
+also refuses while the contract is halted or the token is switched off there,
+which a row does not show: the simulation before the send does.
 
 ## Publication ownership
 

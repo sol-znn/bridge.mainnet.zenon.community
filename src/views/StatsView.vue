@@ -10,6 +10,7 @@ import StatusChip from '../components/StatusChip.vue'
 import { bridge, loadBridge, loadHealth, nodeContext } from '../state/bridge.ts'
 import { api, node, hostOf } from '../state/zenon.ts'
 import { ACTIVE_WITHIN_S } from '../core/orchestrators.ts'
+import { payoutBlocker } from '../core/payout.ts'
 import { ago, duration } from '../core/format.ts'
 import { config, evmAddressUrl, evmChain } from '../config.ts'
 import type { LiquidityInfo } from '../znn/api.ts'
@@ -91,6 +92,8 @@ const verdict = computed(() => {
   return 'Status unknown.'
 })
 const iso = (ms: number) => new Date(ms).toISOString()
+// Switched on is not open while the EVM bridge has nothing to pay with.
+const paysOut = (r: (typeof bridge.routes)[number]) => r.canWrap && !payoutBlocker(r)
 const halted = (v: boolean | null | undefined) =>
   v ? { tone: 'danger' as const, label: 'Halted' } : v === null || v === undefined ? { tone: 'dim' as const, label: 'Unknown' } : { tone: 'ok' as const, label: 'Running' }
 const delays = (momentums: number, evmBlocks: bigint | number | undefined, blockTime: number | undefined) => {
@@ -278,13 +281,14 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
               </td>
               <td data-label="Open">
                 <span class="inline-flex gap-1">
-                  <span class="chip" :class="r.canWrap ? 'chip-ok' : 'chip-dim'" :title="'Zenon to ' + n.name + (r.canWrap ? ': open' : ': closed')">
-                    <ArrowUpRight :size="12" />Out<Check v-if="r.canWrap" :size="12" /><Minus v-else :size="12" />
+                  <span class="chip" data-testid="route-out" :class="paysOut(r) ? 'chip-ok' : 'chip-dim'" :title="'Zenon to ' + n.name + (paysOut(r) ? ': open' : ': closed')">
+                    <ArrowUpRight :size="12" />Out<Check v-if="paysOut(r)" :size="12" /><Minus v-else :size="12" />
                   </span>
                   <span class="chip" :class="r.canUnwrap ? 'chip-ok' : 'chip-dim'" :title="n.name + ' to Zenon' + (r.canUnwrap ? ': open' : ': closed')">
                     <ArrowDownLeft :size="12" />In<Check v-if="r.canUnwrap" :size="12" /><Minus v-else :size="12" />
                   </span>
                 </span>
+                <span v-if="r.canWrap && payoutBlocker(r)" class="mt-1 block text-xs text-warn">{{ payoutBlocker(r) }}</span>
               </td>
               <td data-label="Fees held" class="num">
                 <Amount

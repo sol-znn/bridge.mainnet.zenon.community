@@ -3,12 +3,14 @@ import { effectScope, nextTick } from 'vue'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { publicKeyToAddress } from 'viem/accounts'
 import { formatAddress, toBase64, toHex } from '../../src/znn/primitives.ts'
+import { signTss, wrapMessage } from '../../e2e/lib/messages.ts'
 
 const mock = vi.hoisted(() => ({ reader: {} as any }))
 vi.mock('../../src/evm/client.ts', () => ({ readClient: () => mock.reader }))
 const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', eth = '0x' + '12'.repeat(20), contract = '0x' + '34'.repeat(20)
 const zAccount = formatAddress(Uint8Array.from([0, ...Array(19).fill(7)]))
-const pub = secp256k1.getPublicKey(Uint8Array.from([...Array(31).fill(0), 1]), false)
+const keyOf = (n: number) => Uint8Array.from([...Array(31).fill(0), n])
+const pub = secp256k1.getPublicKey(keyOf(1), false)
 const tss = publicKeyToAddress(('0x' + toHex(pub)) as `0x${string}`)
 const token = { name: 'Zenon', symbol: 'ZNN', tokenStandard: zts, decimals: 8 }
 const network = (name = 'fixture') => ({ networkClass: 2, chainId: 1, name, contractAddress: contract, metadata: '{}', tokenPairs: [
@@ -23,6 +25,15 @@ const fixture = (name = 'fixture') => ({
 })
 const wrap = (index = 1) => ({ id: index.toString(16).padStart(64, '0'), networkClass: 2, chainId: 1, toAddress: eth, tokenStandard: zts, tokenAddress: eth,
   amount: 100n, fee: 3n, signature: '', creationMomentumHeight: 50, confirmationsToFinality: 0, token })
+/** The same wrap as the orchestrators return it, signed by the key the fixture bridge holds unless told otherwise. */
+const signed = (w = wrap(), key = keyOf(1)) => ({ ...w, signature: signTss(wrapMessage({ networkClass: w.networkClass, chainId: w.chainId, bridge: contract as `0x${string}`,
+  id: w.id, to: w.toAddress as `0x${string}`, token: w.tokenAddress as `0x${string}`, amountMinusFee: w.amount - w.fee }), key) })
+const PARAMS = '0x' + '11'.repeat(32), MAX = (1n << 256n) - 1n
+/** Answers one contract read differently, and the rest as before. */
+function answer(functionName: string, value: unknown) {
+  const original = mock.reader.readContract.getMockImplementation()!
+  mock.reader.readContract.mockImplementation((args: any) => args.functionName === functionName ? (value instanceof Error ? Promise.reject(value) : Promise.resolve(value)) : original(args))
+}
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r }); return { promise, resolve } }
 let scope: ReturnType<typeof effectScope> | undefined
 beforeEach(() => {
@@ -131,6 +142,139 @@ describe('current route and health authority', () => {
   })
 })
 
+describe('what the EVM bridge can pay out', () => {
+  it('closes Zenon to EVM above what the bridge holds of a token it does not mint, opt-in or not', async () => {
+    answer('tokensInfo', [1n, 90n, true, true, false]); answer('balanceOf', 1000n)
+    const { bridge, transferBlocker } = await prepare(), route = bridge.routes[0]
+    expect(mock.reader.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'balanceOf', address: eth, args: [contract] }))
+    expect(route).toMatchObject({ reserve: 1000n, canWrap: true, canUnwrap: true })
+    expect(transferBlocker(route, 'wrap', true, 1000n)).toBe('')
+    expect(transferBlocker(route, 'wrap', true, 1001n)).toBe('Bridge holds only 0.00001 wZNN')
+    expect(transferBlocker(route, 'unwrap', true, 1001n)).toBe('')
+  })
+  it('closes it altogether when the bridge holds none, and leaves the way back open', async () => {
+    answer('tokensInfo', [1n, 90n, true, true, false]); answer('balanceOf', 0n)
+    const { bridge, transferBlocker } = await prepare(), route = bridge.routes[0]
+    expect(transferBlocker(route, 'wrap', true)).toBe('Bridge holds no wZNN')
+    expect(transferBlocker(route, 'unwrap', true)).toBe('')
+  })
+  it('asks for no balance where the bridge mints, and sets no limit', async () => {
+    const { bridge, transferBlocker } = await prepare(), route = bridge.routes[0]
+    expect(route.reserve).toBeNull()
+    expect(mock.reader.readContract).not.toHaveBeenCalledWith(expect.objectContaining({ functionName: 'balanceOf' }))
+    expect(transferBlocker(route, 'wrap', true, 10n ** 30n)).toBe('')
+  })
+  it('closes the way out, and nothing else, while the balance is unread', async () => {
+    answer('tokensInfo', [1n, 90n, true, true, false]); answer('balanceOf', new Error('RPC unavailable'))
+    const { bridge, transferBlocker } = await prepare(), route = bridge.routes[0]
+    expect(route).toMatchObject({ evmInfo: { owned: false }, reserve: null, canWrap: false, canUnwrap: true })
+    expect(transferBlocker(route, 'wrap', true, 1n)).toBe('Route is closed')
+    expect(transferBlocker(route, 'unwrap', true, 1n)).toBe('')
+  })
+})
+
+describe('redeems the EVM bridge would refuse', () => {
+  async function rows(list: any[]) {
+    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: list.length, list })
+    await prepare(a)
+    const { evm } = await import('../../src/state/evm.ts'); evm.account = eth as `0x${string}`
+    const state = await import('../../src/state/activity.ts')
+    await state.refreshActivity()
+    return { ...state, status: (index: number) => state.activity.items.find((i) => i.sourceTx === wrap(index).id)!.status }
+  }
+  it('asks nothing of the user for a request another key signed', async () => {
+    const { status, actionCount, pendingCount } = await rows([signed(wrap(1)), signed(wrap(2), keyOf(2)), { ...wrap(3), signature: 'not a signature' }])
+    expect(status(1).state).toBe('redeem')
+    expect(status(2)).toMatchObject({ state: 'resign', label: 'Needs new signature' })
+    expect(status(3).state).toBe('resign')
+    expect(actionCount()).toBe(1); expect(pendingCount()).toBe(1)
+  })
+  it('lets a redeem that was begun be finished after a key change', async () => {
+    answer('redeemsInfo', [5n, PARAMS])
+    const { status, actionCount } = await rows([signed(wrap(1), keyOf(2))])
+    expect(status(1).state).toBe('finish'); expect(actionCount()).toBe(1)
+  })
+  it('goes by the key the contract holds, not the one Zenon does, while the two differ', async () => {
+    // Zenon already signs with key 1; the contract has yet to take it and still holds key 2.
+    answer('tss', publicKeyToAddress(('0x' + toHex(secp256k1.getPublicKey(keyOf(2), false))) as `0x${string}`))
+    const { status } = await rows([signed(wrap(1), keyOf(1)), signed(wrap(2), keyOf(2)), signed(wrap(3), keyOf(3))])
+    expect([1, 2, 3].map((n) => status(n).state)).toEqual(['unavailable', 'redeem', 'resign'])
+  })
+  it('without the key says nothing of the requests that need it, and leaves the rest', async () => {
+    answer('tss', new Error('RPC unavailable'))
+    expect((await rows([signed()])).status(1).state).toBe('unavailable')
+    vi.resetModules(); answer('redeemsInfo', [MAX, PARAMS])
+    expect((await rows([signed()])).status(1).state).toBe('done')
+  })
+  it('offers the redeem as before when the code that checks a signature does not load', async () => {
+    vi.doMock('../../src/core/wrapSignature.ts', () => { throw new Error('Failed to fetch dynamically imported module') })
+    try { expect((await rows([signed(wrap(1), keyOf(2))])).status(1).state).toBe('redeem') } finally { vi.doUnmock('../../src/core/wrapSignature.ts') }
+  })
+  it('holds back the last step, and only that, of a redeem the bridge holds too little for', async () => {
+    answer('tokensInfo', [1n, 90n, true, true, false]); answer('balanceOf', 97n)
+    const list = [signed(wrap(1)), signed({ ...wrap(2), amount: 101n }), signed({ ...wrap(3), amount: 101n, tokenAddress: '0x' + '56'.repeat(20) })]
+    const first = await rows(list)
+    expect(first.status(1)).not.toHaveProperty('note'); expect(first.status(2)).toMatchObject({ state: 'redeem', note: expect.stringContaining('This step works now') })
+    expect(first.actionCount()).toBe(3)
+    vi.resetModules(); answer('redeemsInfo', [5n, PARAMS])
+    const { status, actionCount } = await rows(list)
+    // Another token than the route's: nothing is known of what the bridge holds of it.
+    expect([1, 2, 3].map((n) => status(n).state)).toEqual(['finish', 'unfunded', 'finish'])
+    expect(actionCount()).toBe(2)
+    vi.resetModules(); answer('balanceOf', new Error('RPC unavailable'))
+    expect((await rows(list)).status(2).state).toBe('finish')
+  })
+  it('tells a revoked request from a finished one', async () => {
+    answer('redeemsInfo', [MAX, '0x' + '00'.repeat(32)])
+    expect((await rows([signed()])).status(1)).toMatchObject({ state: 'revoked', label: 'Revoked' })
+  })
+})
+
+describe('an address the node refuses', () => {
+  const other = '0x' + '56'.repeat(20)
+  /** The node's answer, as the class the page under test knows: every test loads its modules afresh. */
+  const answered = async (message = 'unknown network') => new (await import('../../src/znn/client.ts')).RpcError(-32000, message)
+  async function watching(a: ReturnType<typeof fixture>, list: string[]) {
+    await prepare(a)
+    const state = await import('../../src/state/activity.ts')
+    state.setWatched(list); await state.refreshActivity()
+    return state
+  }
+  it('is named, and does not hide the others', async () => {
+    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: 1, list: [wrap()] }); a.unwrapsTo.mockRejectedValue(await answered())
+    const { activity } = await watching(a, [zAccount, eth])
+    expect(activity.items.map((i) => i.sourceTx)).toEqual([wrap().id])
+    expect(activity).toMatchObject({ unread: [zAccount], error: '', loadedOnce: true }); expect(activity.readAt).toBeGreaterThan(0)
+  })
+  it('is named on its own too, and no longer once it is off the list', async () => {
+    const a = fixture(); a.unwrapsTo.mockRejectedValue(await answered())
+    const { activity, setWatched, refreshActivity } = await watching(a, [zAccount])
+    expect(activity).toMatchObject({ items: [], unread: [zAccount], error: '', loadedOnce: true })
+    setWatched([eth]); await refreshActivity()
+    expect(activity.unread).toEqual([])
+  })
+  it('is not what a failure that may pass makes of it: those keep every row, with the error', async () => {
+    const a = fixture(), read = async (address?: string) => ({ count: 1, list: [address === eth ? wrap(1) : { ...wrap(2), toAddress: other }] })
+    a.wrapsTo.mockImplementation(read)
+    const { activity, refreshActivity } = await watching(a, [eth, other])
+    for (const failure of [new Error('no answer within 20 s'), await answered('leveldb: closed'), new Error('Malformed history page')]) {
+      a.wrapsTo.mockImplementation(async (address?: string) => { if (address === other) throw failure; return read(address) })
+      await refreshActivity()
+      expect(activity.items).toHaveLength(2); expect(activity).toMatchObject({ error: 'History unavailable', unread: [], readAt: 0 })
+    }
+    a.wrapsTo.mockImplementation(read); await refreshActivity()
+    expect(activity.items).toHaveLength(2); expect(activity.error).toBe('')
+  })
+  it('keeps the row of an unwrap sent from here that the node will not read', async () => {
+    const a = fixture(), txHash = '0x' + 'cd'.repeat(32); a.unwrapByHashAndLog.mockRejectedValue(await answered())
+    a.wrapsTo.mockResolvedValue({ count: 1, list: [wrap()] })
+    const { activity, remember, refreshActivity } = await watching(a, [eth])
+    remember({ kind: 'unwrap', txHash, logIndex: 7, chainId: 1, from: eth, toAddress: zAccount, tokenAddress: eth, amount: '97', createdAt: 1 }); await refreshActivity()
+    expect(activity.items).toHaveLength(2); expect(activity).toMatchObject({ unread: [zAccount], error: '' })
+    expect(activity.items.find((i) => i.sourceTx === txHash)!.status).toMatchObject({ state: 'unavailable' })
+  })
+})
+
 describe('scoped complete activity', () => {
   it('excludes local transfers from another Zenon chain', async () => {
     const { node } = await prepare(); node.chainId = 322
@@ -140,11 +284,11 @@ describe('scoped complete activity', () => {
     expect(activity.items).toEqual([])
   })
   it('does not import a previous completed redeem cache into a fresh network read', async () => {
-    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: 1, list: [{ ...wrap(), signature: 'signed' }] })
+    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: 1, list: [signed()] })
     await prepare(a)
     const { evm } = await import('../../src/state/evm.ts'); evm.account = eth as `0x${string}`
     const { activity, refreshActivity } = await import('../../src/state/activity.ts')
-    activity.redeemBlocks[wrap().id] = ((1n << 256n) - 1n).toString()
+    activity.redeemBlocks[wrap().id] = { block: ((1n << 256n) - 1n).toString(), revoked: false, stale: false }
     await refreshActivity()
     expect(activity.items[0].status.state).toBe('redeem')
     expect(mock.reader.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'redeemsInfo' }))
@@ -250,9 +394,8 @@ describe('health refresh and durable activity outcomes', () => {
     const { node } = await import('../../src/state/zenon.ts'); node.tick++; await nextTick(); await refreshActivity(); expect(activity.error).toBe('')
   })
   it('marks only the exact completed request terminal after a fresh destination read', async () => {
-    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: 1, list: [{ ...wrap(), signature: 'signed' }] })
-    const original = mock.reader.readContract.getMockImplementation()!
-    mock.reader.readContract.mockImplementation((args: any) => args.functionName === 'redeemsInfo' ? Promise.resolve([(1n << 256n) - 1n, '0x' + '00'.repeat(32)]) : original(args))
+    const a = fixture(); a.wrapsTo.mockResolvedValue({ count: 1, list: [signed()] })
+    answer('redeemsInfo', [MAX, PARAMS])
     await prepare(a); const { remember, activity, refreshActivity } = await import('../../src/state/activity.ts')
     remember({ kind: 'wrap', id: wrap().id, chainId: 1, from: zAccount, toAddress: eth, tokenStandard: zts, amount: '97', createdAt: 1 }); await refreshActivity()
     expect(activity.items[0].status.state).toBe('done'); expect(activity.local[0]).toMatchObject({ id: wrap().id, terminal: true })

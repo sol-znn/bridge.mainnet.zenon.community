@@ -17,6 +17,7 @@ import {
   type TokenPair,
   type ZtsToken,
 } from '../znn/api.ts'
+import { payoutBlocker } from '../core/payout.ts'
 import { assessHealth, isDown, type Health } from '../core/orchestrators.ts'
 import { mapLimit } from '../core/paging.ts'
 import { evmChain } from '../config.ts'
@@ -50,7 +51,9 @@ export interface Route {
   zts: ZtsToken | null
   evm: EvmToken | null
   evmInfo: EvmTokenInfo | null
-  /** Zenon to EVM is open: Zenon side bridgeable, EVM side redeemable. */
+  /** What the EVM bridge holds of a token it does not mint, the most it can pay out; null when it mints it, or unread. */
+  reserve: bigint | null
+  /** Zenon to EVM is switched on: Zenon side bridgeable, EVM side redeemable, and what it can pay is known. */
   canWrap: boolean
   /** EVM to Zenon is open. */
   canUnwrap: boolean
@@ -94,7 +97,7 @@ async function ztsToken(a: ZenonApi, zts: string): Promise<ZtsToken | null> {
 
 async function evmSide(chainId: number, contract: `0x${string}`, token: `0x${string}`) {
   const c = readClient(chainId, walletForReads())
-  const [meta, info] = await Promise.all([
+  const [meta, side] = await Promise.all([
     Promise.all([
       c.readContract({ address: token, abi: erc20Abi, functionName: 'symbol' }),
       c.readContract({ address: token, abi: erc20Abi, functionName: 'name' }),
@@ -102,10 +105,14 @@ async function evmSide(chainId: number, contract: `0x${string}`, token: `0x${str
     ]).then(([symbol, name, decimals]) => ({ symbol, name, decimals: Number(decimals) }) as EvmToken).catch(() => null),
     c
       .readContract({ address: contract, abi: bridgeAbi, functionName: 'tokensInfo', args: [token] })
-      .then(([minAmount, redeemDelay, bridgeable, redeemable, owned]) => ({ minAmount, redeemDelay, bridgeable, redeemable, owned }))
-      .catch(() => null),
+      .then(async ([minAmount, redeemDelay, bridgeable, redeemable, owned]) => ({
+        info: { minAmount, redeemDelay, bridgeable, redeemable, owned },
+        // Undefined when unread, which closes the way out and nothing else.
+        reserve: owned ? null : await c.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [contract] }).catch(() => undefined),
+      }))
+      .catch(() => ({ info: null, reserve: undefined })),
   ])
-  return { meta, info }
+  return { meta, ...side }
 }
 
 async function evmNetwork(chainId: number, contract: `0x${string}`, expectedTss: string): Promise<EvmNetworkInfo> {
@@ -166,8 +173,8 @@ export function loadBridge(): Promise<void> {
           const valid = !!zts && !!side.meta && zts.decimals === side.meta.decimals && net.halted === false && net.tssMatches
           routes.push({ key: `${n.networkClass}:${n.chainId}:${contract.toLowerCase()}:${pair.tokenStandard}:${pair.tokenAddress.toLowerCase()}`,
             chainId: n.chainId, networkClass: n.networkClass, networkName: n.name || evmChain(n.chainId).name,
-            contract, pair, zts, evm: side.meta, evmInfo: side.info,
-            canWrap: valid && pair.bridgeable && side.info?.redeemable === true,
+            contract, pair, zts, evm: side.meta, evmInfo: side.info, reserve: side.reserve ?? null,
+            canWrap: valid && pair.bridgeable && side.info?.redeemable === true && side.reserve !== undefined,
             canUnwrap: valid && pair.redeemable && side.info?.bridgeable === true })
         }, 2)
       }, 2)
@@ -218,7 +225,7 @@ export function transferHealthWarning(): string {
 }
 
 /** The explicit health opt-in never overrides configuration, identity or halt checks. */
-export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', sendWhileDown = false): string {
+export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', sendWhileDown = false, receive = 0n): string {
   void node.tick
   if (!bridge.loaded || bridge.context !== nodeContext() || !bridge.readAt || Date.now() - bridge.readAt > READ_TTL_MS) return 'Bridge configuration unavailable'
   if (!nodeIsCurrent()) return 'Node is not current'
@@ -227,6 +234,9 @@ export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', se
     const net = bridge.evmNetworks[route.chainId]
     if (!net || net.error || net.halted !== false || !net.tssMatches || !route.zts || !route.evm || !route.evmInfo) return 'Destination configuration unavailable'
     if (direction === 'wrap' && !route.canWrap || direction === 'unwrap' && !route.canUnwrap) return 'Route is closed'
+    // Nor this one: what a wrap delivers has to be there to be paid out.
+    const unpaid = direction === 'wrap' ? payoutBlocker(route, receive) : ''
+    if (unpaid) return unpaid
   }
   return sendWhileDown ? '' : transferHealthWarning()
 }

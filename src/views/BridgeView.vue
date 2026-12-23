@@ -37,6 +37,7 @@ import { operations, unresolvedOperation } from '../state/operations.ts'
 import { submitTransaction, successfulReceipt, transactionPayload } from '../evm/transactions.ts'
 import { parseUnits, unitsToInput, duration, formatUnits, formatUsd, shorten } from '../core/format.ts'
 import { wrapFee, wrapReceive, unwrapReceive, wrapAmountFor, unwrapAmountFor, roundestAmount, wrapEstimate, unwrapEstimate, LOW_PLASMA } from '../core/fees.ts'
+import { payoutBlocker } from '../core/payout.ts'
 import { usableReferrer, recipientString } from '../core/referral.ts'
 import { requestPlasma } from '../core/plasmaBot.ts'
 import { NATIVE, assetKey, fetchPrice, fetchQuote, fetchStatus, inputGuess, isNative, quoteForOutput, requestKey, sameAsset, swapEstimate, usdValue, type Provider, type Quote, type SwapAsset } from '../core/swap.ts'
@@ -574,6 +575,9 @@ const blocker = computed<string>(() => {
   const swap = dir.value === 'swap'
   if (!swap && !bridge.loaded) return 'Loading'
   if (swap ? !swapFrom.value || !swapTo.value : !route.value) return 'No route found'
+  // Said before anything is asked of the user: no wrap on this route could be paid out.
+  const unpaid = dir.value === 'wrap' ? payoutBlocker(route.value!) : ''
+  if (unpaid) return unpaid
   if (dir.value === 'wrap' && !syrius.address) return syrius.present || syrius.app ? 'Connect Syrius' : 'Install Syrius'
   if (dir.value === 'wrap' && syrius.app && syrius.chainId === null) return 'Check network'
   if (dir.value === 'wrap' && wrongZenonChain()) return zenonChainMismatch() ? 'Syrius is on another chain' : 'Loading'
@@ -584,6 +588,8 @@ const blocker = computed<string>(() => {
   if (amount.value === null) return 'Invalid amount'
   if (amount.value === 0n) return 'Enter an amount'
   if (amount.value < min.value) return `Minimum ${formatUnits(min.value, decimals.value)} ${srcSymbol.value}`
+  const tooLarge = dir.value === 'wrap' ? payoutBlocker(route.value!, receive.value) : ''
+  if (tooLarge) return tooLarge
   if (balance.value !== null && amount.value > balance.value) return `Not enough ${srcSymbol.value}`
   if (!recipient.value) return dir.value === 'unwrap' ? 'Connect Syrius or enter recipient' : 'Connect EVM wallet or enter recipient'
   if (!recipientValid.value) return 'Invalid recipient'
@@ -597,7 +603,7 @@ const blocker = computed<string>(() => {
     if (quote.value && Date.now() >= quote.value.expires) return 'Quote expired'
     return quoteError.value || (quote.value && (isNative(swapFrom.value!) || allowance.value !== null) ? '' : 'Getting quote')
   }
-  const safety = transferBlocker(route.value!, dir.value === 'wrap' ? 'wrap' : 'unwrap', sendWhileDown.value)
+  const safety = transferBlocker(route.value!, dir.value === 'wrap' ? 'wrap' : 'unwrap', sendWhileDown.value, receive.value)
   // The banner's word, so the page says one thing about the same state.
   if (safety === 'Bridge is unavailable' && bridge.health?.state === 'down') return 'Bridge is stalled'
   if (safety === 'Bridge is paused') return bridge.info?.halted ? 'Bridge is halted' : 'New key in progress'
@@ -657,7 +663,7 @@ function snapshot() {
     const currentRoute = bridge.routes.find((x) => x.key === r.key)
     if (economics(currentRoute) !== chosenEconomics) throw new Error('Limits changed. Check the amount.')
     if (sendWhileDown.value !== healthOverride) throw new Error('Changed before sending. Try again.')
-    const safety = transferBlocker(currentRoute, direction, healthOverride)
+    const safety = transferBlocker(currentRoute, direction, healthOverride, captured.receive)
     if (safety || !bridge.routes.some((x) => x.key === r.key)) throw new Error(safety || 'Route changed. Try again.')
   }
   return { ...captured, guard }
@@ -926,7 +932,7 @@ const busy = computed(() => sending.value || approving.value || syrius.busy || e
     </div>
     <div v-if="bonus" class="note new"><Gift :size="15" />Referral bonus: +1% on arrival.</div>
 
-    <button data-testid="bridge-action" class="btn btn-plasma btn-block mt-2 !min-h-[58px] text-[17px]" :disabled="!actionable || busy" @click="onAction">
+    <button data-testid="bridge-action" class="btn btn-plasma btn-block mt-2 !min-h-[58px] text-center text-[17px] !whitespace-normal" :disabled="!actionable || busy" @click="onAction">
       <Loader2 v-if="busy" :size="18" class="spin" />
       <span v-if="syrius.hold">Syrius is busy, retrying in {{ syrius.hold }}s</span>
       <span v-else>{{ actionLabel }}</span>

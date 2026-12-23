@@ -190,6 +190,11 @@ sequenceDiagram
 | reverts `nonce already redeemed` | Redeemed 2/2 |
 | reverts `invalid signature length` or `wrong signature` | Broken |
 
+**Rebuild:** the signature is checked before a redeem is offered, not after it fails: a request
+signed by a key the bridge has since replaced reads "Needs new signature" and has no button.
+"Bridge lacks funds" and "Revoked" are new. See
+[what can be redeemed](ARCHITECTURE.md#what-can-be-redeemed).
+
 ## Unwrap: EVM to Zenon
 
 ```mermaid

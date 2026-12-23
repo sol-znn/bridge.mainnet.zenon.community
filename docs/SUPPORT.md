@@ -32,6 +32,11 @@ not sign. Do not clear saved history to get around that.
 - **Contract recipients.** An EVM contract address is a valid recipient; that
   does not mean the contract can use what it receives. Zenon recipients and
   referrers must be user addresses.
+- **Wraps the EVM bridge won't pay.** The page says which and why, and can do
+  no more: a request signed by a key the bridge has replaced needs the bridge
+  to sign it again, and a token the bridge neither mints nor holds needs its
+  administrator. On 2026-12-23 that was ZNN on BNB Chain
+  ([ARCHITECTURE](ARCHITECTURE.md#what-can-be-redeemed)).
 
 ## Where to ask
 
