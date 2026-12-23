@@ -34,7 +34,7 @@ import { submitTransaction, successfulReceipt, transactionPayload } from '../evm
 
 let mounted = true
 const refreshTimers = new Set<ReturnType<typeof setTimeout>>()
-onUnmounted(() => { mounted = false; for (const timer of refreshTimers) clearTimeout(timer) })
+onUnmounted(() => { mounted = false; clearTimeout(programWait); for (const timer of refreshTimers) clearTimeout(timer) })
 function refreshLater() {
   const timer = setTimeout(() => { refreshTimers.delete(timer); if (mounted) void loadZenon() }, 25_000)
   refreshTimers.add(timer)
@@ -204,12 +204,22 @@ const busy = ref<Record<string, boolean>>({})
 const zenonError = ref('')
 const zenonReadAt = ref(0)
 let zenonRequest = 0
+/** A node still being reached is no failure, but the wait for it ends. */
+const PROGRAM_WAIT_MS = 20_000
+let programWait: ReturnType<typeof setTimeout> | undefined
+function awaitProgram() {
+  zenonError.value = ''
+  clearTimeout(programWait)
+  programWait = setTimeout(() => { if (!info.value) zenonError.value = 'Program unavailable' }, PROGRAM_WAIT_MS)
+}
 const zenonContext = () => JSON.stringify([nodeContext(), syrius.address, syrius.chainId])
 
 async function loadZenon() {
   const a = api.value, account = syrius.address, context = zenonContext(), request = ++zenonRequest
   const current = () => mounted && request === zenonRequest && a === api.value && context === zenonContext()
   zenonReadAt.value = 0
+  // Before the node has said which chain it is on there is nobody to ask, and nothing has failed yet.
+  if (!a || !node.chainId) return
   try {
     const nextInfo = await a.liquidityInfo()
     if (account) {
@@ -244,6 +254,7 @@ const stakeBlocker = computed(() => {
   if (syrius.app && syrius.chainId === null) return 'Check network'
   if (wrongZenonChain()) return zenonChainMismatch() ? 'Select the same Zenon network' : 'Loading'
   if (operations.error || unresolvedOperation('zenon', node.chainId, syrius.address)) return 'Check Activity first'
+  if (!zenonReadAt.value && !zenonError.value) return 'Loading'
   if (!info.value || !tuple.value || !lpToken(stakeZts.value) || !zenonReadAt.value || zenonError.value || !nodeIsCurrent() || Date.now() - zenonReadAt.value > READ_TTL_MS) return 'Program data unavailable'
   if (info.value?.isHalted) return 'Program halted'
   if (!info.value.znnReward && !info.value.qsrReward) return 'No rewards now'
@@ -318,10 +329,17 @@ function stakeStatus(e: StakeEntry) {
 
 onMounted(() => {
   void loadPool()
+  awaitProgram()
   void loadZenon()
 })
 watch([() => evm.account, () => evm.chainId, () => evm.selected?.provider, () => node.epoch, () => bridge.loaded], () => { reserves.value = null; balances.value = null; void loadPool() }, { flush: 'sync' })
-watch([() => syrius.address, () => syrius.chainId, () => node.epoch, () => api.value], () => { info.value = null; stakes.value = []; reward.value = null; lpBalances.value = {}; void loadZenon() }, { flush: 'sync' })
+// Everything that makes an answer void asks again: one dropped without that left the page waiting for the next beat, a minute later.
+watch([zenonContext, () => api.value], () => {
+  // Reconnecting over and over to a node that is down stays one wait.
+  if (info.value) awaitProgram()
+  info.value = null; stakes.value = []; reward.value = null; lpBalances.value = {}
+  void loadZenon()
+}, { flush: 'sync' })
 watch(
   () => node.tick,
   (t) => t % 6 === 0 && (loadPool(), loadZenon()),
@@ -428,7 +446,8 @@ watch(
         </button>
       </div>
       <p v-if="!syrius.address" class="text-soft">Connect Syrius</p>
-      <p v-else-if="zenonError || !zenonReadAt" class="text-soft">Stakes unavailable</p>
+      <p v-else-if="zenonError" class="text-soft">Stakes unavailable</p>
+      <p v-else-if="!info" class="text-soft">Loading</p>
       <p v-else-if="!stakes.length" class="text-soft">None yet</p>
       <div v-else class="grid gap-2">
         <div v-for="e in stakes" :key="e.id" class="flex flex-wrap items-center gap-3 border-t border-line pt-2 text-sm first:border-0 first:pt-0">

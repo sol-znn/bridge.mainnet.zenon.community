@@ -317,6 +317,22 @@ try {
   await page.waitForSelector('[data-state="unfunded"]')
   assert.deepEqual(await rows(), { 1: ['redeem', 'Redeem', true], 2: ['resign', '', true], 3: ['unfunded', '', true], 4: ['revoked', '', false] })
   check('a bridge that is short holds back the redeem that pays and says so on the one before it')
+  await clean(); await page.evaluate(() => {
+    const f = window.__fixture; f.liveApi = f.api.value; f.api.value = null; f.node.chainId = 0; location.hash = '#/liquidity'
+  })
+  await page.waitForSelector('input[aria-label="LP amount"]')
+  const program = () => page.$eval('main', (e) => [e.textContent.includes('Program unavailable'), e.textContent.includes('Rewards per epoch')])
+  assert.deepEqual(await program(), [false, false])
+  // The answer to a question asked before the chain was known is dropped; no momentum arrives to ask again.
+  await page.evaluate(() => { const f = window.__fixture; f.api.value = f.liveApi; f.node.chainId = 1 })
+  await page.waitForFunction(() => document.querySelector('main').textContent.includes('Rewards per epoch'), { timeout: 3000 })
+  assert.deepEqual(await program(), [false, true]); check('the liquidity program loads when the node names its chain, without a false notice before')
+  const hurried = await page.evaluateOnNewDocument(() => { const wait = window.setTimeout; window.setTimeout = (run, ms, ...rest) => wait(run, ms === 20000 ? 200 : ms, ...rest) })
+  await clean(); await page.evaluate(() => { const f = window.__fixture; f.api.value = null; f.node.chainId = 0; location.hash = '#/liquidity' })
+  await page.waitForFunction(() => document.querySelector('main').textContent.includes('Program unavailable'))
+  // Every failed attempt to reconnect starts the reads again; the notice stays through them.
+  await page.evaluate(() => { window.__fixture.node.epoch++ }); assert.deepEqual(await program(), [true, false])
+  await page.removeScriptToEvaluateOnNewDocument(hurried.identifier); check('the wait for a node that never answers ends in a notice')
   await page.setViewport({ width: 1440, height: 900 }); await page.evaluate(() => localStorage.clear())
   await page.goto('http://127.0.0.1:5195/tests/browser/harness.html?swap=1')
   await page.waitForSelector('[data-testid="mode-swap"]')

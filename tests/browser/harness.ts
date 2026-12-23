@@ -134,7 +134,7 @@ api.value = {
   stakeEntries:async(_address:string,index=0,size=100)=>({count:knobs.stakeCount,list:Array.from({length:knobs.stakeCount},(_,i)=>({id:i.toString(16).padStart(64,'0'),tokenStandard:zts,amount:100000000n,weightedAmount:100000000n,startTime:node.timestamp-1000,expirationTime:node.timestamp+(i===0?100:-10),revokeTime:0})).slice(index*size,(index+1)*size),totalAmount:0n,totalWeightedAmount:0n}),uncollectedReward:async()=>({znn:knobs.reward,qsr:0n}),
 } as any
 accepted.value=true
-Object.assign(w,{__fixture:{bridge,node,syrius,evm,activity,toasts,sent,evmRequests,knobs,BRIDGE,operations,journalSubmission,restoreOperations,provider,
+Object.assign(w,{__fixture:{bridge,node,api,syrius,evm,activity,toasts,sent,evmRequests,knobs,BRIDGE,operations,journalSubmission,restoreOperations,provider,
   // The same token on a second chain, where the bridge does not mint it and holds what the test says.
   addBnbRoute:(reserve:bigint)=>{
     bridge.networks.push({...bridge.networks[0],chainId:56,name:'BNB Chain',contractAddress:bnbContract})
