@@ -410,6 +410,58 @@ describe('dismissing a send the network lost', () => {
   })
 })
 
+describe('the lock that every send needs', () => {
+  /** What navigator.locks does with ifAvailable: refuse while the lock is held. */
+  function locks() {
+    let taken = false
+    const request = vi.fn(async (_name: string, _options: object, job: (lock: object | null) => unknown) => {
+      if (taken) return job(null)
+      taken = true
+      try { return await job({}) } finally { taken = false }
+    })
+    vi.stubGlobal('window', {}); vi.stubGlobal('navigator', { locks: { request } })
+    return request
+  }
+  const elsewhere = { ...intent, chainId: 56 }
+  const reviews = [['reviewDroppedOperation', 'missing', { droppedAt: expect.any(Number) }], ['reviewAlteredOperation', 'altered', { state: 'replaced' }]] as const
+
+  it.each(reviews)('is free while %s waits for a wallet to answer', async (review, found, closed) => {
+    const x = await lost(); vi.setSystemTime(Date.now() + 600_000); locks()
+    let answer!: (outcome: typeof found) => void
+    const reviewing = x[review](x.operation.id, true, () => new Promise((resolve) => { answer = resolve }))
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    await expect(x.journalSubmission(elsewhere, () => {}, async () => other)).resolves.toMatchObject({ hash: other })
+    expect(x.operation.droppedAt).toBeUndefined(); expect(x.held()).toBe(true)
+    answer(found); await reviewing; expect(x.operation).toMatchObject(closed); expect(x.held()).toBe(false)
+  })
+  it.each(reviews)('is needed again to write down %s', async (review, found) => {
+    const x = await lost(); vi.setSystemTime(Date.now() + 600_000); locks()
+    let decline!: (error: Error) => void, sending: Promise<unknown>
+    // A wallet prompt opens while the network is asked, and is still open when it has answered.
+    await expect(x[review](x.operation.id, true, async () => {
+      sending = x.journalSubmission(elsewhere, () => {}, () => new Promise((_, reject) => { decline = reject })).catch(() => {})
+      await vi.waitFor(() => expect(decline).toBeDefined()); return found
+    })).rejects.toThrow('Another tab')
+    expect(x.operation).toMatchObject({ state: 'unknown' }); expect(x.operation.droppedAt).toBeUndefined(); expect(x.held()).toBe(true)
+    decline(new Error('declined')); await sending!
+  })
+  it('lets another tab settle the send while this one asks', async () => {
+    const here = await lost(5); vi.setSystemTime(Date.now() + 600_000); vi.resetModules(); const there = await import('../../src/state/operations.ts')
+    await here.reviewDroppedOperation(here.operation.id, true, async () => { there.updateOperation(there.operations.entries[0].id, { state: 'replaced', replacedBy: other }); return 'displaced' })
+    expect(here.operation).toMatchObject({ state: 'replaced', replacedBy: other }); expect(here.operation.droppedAt).toBeUndefined()
+  })
+  it('dismisses nothing that another tab saw on the network while this one asked', async () => {
+    const here = await lost(); vi.setSystemTime(Date.now() + 600_000); vi.resetModules(); const there = await import('../../src/state/operations.ts')
+    await expect(here.reviewDroppedOperation(here.operation.id, true, async () => { there.noteNonce(there.operations.entries[0].id, 5); return 'missing' })).rejects.toThrow('may still land')
+    expect(here.operation).toMatchObject({ nonce: 5 }); expect(here.operation.droppedAt).toBeUndefined()
+    // Dismissed over there and seen again since: that sighting is the newer one.
+    await expect(here.reviewDroppedOperation(here.operation.id, true, async () => {
+      await there.reviewDroppedOperation(there.operations.entries[0].id, true, async () => 'displaced'); vi.setSystemTime(Date.now() + 5_000); there.noteSeen(there.operations.entries[0].id); return 'displaced'
+    })).rejects.toThrow('may still land')
+    expect(here.held()).toBe(true)
+  })
+})
+
 describe('the journal keeps replacements honest', () => {
   it('refuses a replaced state that names nothing, or names the original', async () => {
     const x = await lost(5)

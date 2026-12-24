@@ -209,12 +209,12 @@ export function unresolvedOperation(source: OperationIntent['source'], chainId: 
 }
 
 /** Nothing is reviewed while a tab still holds the wallet prompt the review is about. */
-async function whileNobodySends(review: () => void | Promise<void>): Promise<void> {
+async function whileNobodySends(review: () => void): Promise<void> {
   if (typeof window === 'undefined') return review()
   if (!navigator.locks) throw new Error("This browser can't sign. Use HTTPS or another browser.")
   return navigator.locks.request('bridge.publication-journal', { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error('Another tab is sending. Close its wallet prompt first.')
-    await review()
+    review()
   })
 }
 
@@ -244,20 +244,44 @@ function underReview(id: string, acknowledged: boolean): Operation {
 }
 
 /**
+ * A review that asks the network first. The answer may come from the wallet,
+ * which can take as long as it likes, so it is not awaited under the lock:
+ * every send of every tab needs that one. It is taken before, to refuse while
+ * a wallet prompt is open, and again to write down the review, by when the
+ * check or another tab may have found what became of the send instead.
+ */
+async function reviewChecked(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>,
+  ready: (record: Operation) => boolean, close: (record: Operation, outcome: EvmOutcome, seenAt?: number) => void): Promise<void> {
+  let record: Operation | undefined
+  await whileNobodySends(() => {
+    const asked = underReview(id, acknowledged)
+    if (ready(asked)) record = asked
+  })
+  if (!record) return
+  const seenAt = record.seenAt, outcome = await check(record)
+  await whileNobodySends(() => {
+    mergeStored()
+    const now = operations.entries.find((r) => r.id === id)
+    if (now && !undecided(now)) return
+    close(underReview(id, acknowledged), outcome, seenAt)
+  })
+}
+
+/**
  * The same review for a send whose hash is known, when no replacement can be
  * named. `check` asks the network first: a send it still has, or whose nonce
  * is still free, may land and stays held whatever the user ticks.
  */
 export async function reviewDroppedOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
-  return whileNobodySends(async () => {
-    const record = underReview(id, acknowledged)
-    if (dismissed(record)) return
+  return reviewChecked(id, acknowledged, check, (record) => {
+    if (dismissed(record)) return false
     if (Math.floor(Date.now() / 1000) - record.createdAt < DROPPED_REVIEW_DELAY_SECONDS) throw new Error('Too early. It may still land.')
-    const outcome = await check(record)
-    // Asking may have found its outcome instead.
-    if (!undecided(record)) return
+    return true
+  }, (record, outcome, seenAt) => {
+    if (dismissed(record)) return
     if (needsLook(outcome)) throw new Error('Your wallet sent something else. Look at it first.')
-    if (!droppable(outcome)) throw new Error('It may still land. Cancel it in your wallet first.')
+    // Another tab may have seen it on the network while this one asked.
+    if (!droppable(outcome) || record.seenAt !== seenAt || outcome === 'missing' && record.nonce !== undefined) throw new Error('It may still land. Cancel it in your wallet first.')
     record.droppedAt = Math.max(Math.floor(Date.now() / 1000), (record.seenAt ?? 0) + 1)
     persist()
   })
@@ -271,9 +295,7 @@ export async function reviewDroppedOperation(id: string, acknowledged: boolean, 
  * send may be made again, as after a cancel.
  */
 export async function reviewAlteredOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
-  return whileNobodySends(async () => {
-    const record = underReview(id, acknowledged), outcome = await check(record)
-    if (!undecided(record)) return
+  return reviewChecked(id, acknowledged, check, () => true, (record, outcome) => {
     if (!needsLook(outcome)) throw new Error('Not confirmed yet. Check again later.')
     updateOperation(id, { state: 'replaced', alteredAt: Math.max(Math.floor(Date.now() / 1000), record.createdAt), ...(outcome === 'superseded' ? { replacedBy: record.holder } : {}) })
   })

@@ -7,9 +7,9 @@ import {
   chainIdOf,
   switchChain,
   type DiscoveredWallet,
-  type Eip1193Provider,
 } from '../wallet/eip6963.ts'
 import { evmChain } from '../config.ts'
+import type { ReadingWallet } from '../evm/client.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 
 const LAST = 'bridge.evmWallet'
@@ -122,9 +122,16 @@ export async function ensureChain(chainId: number) {
   if (evm.chainId !== chainId) throw new Error(`Switch your wallet to ${c.name}`)
 }
 
-/** The wallet as readClient wants it, or null. */
-export function walletForReads(): { provider: Eip1193Provider; chainId: number } | null {
-  return evm.selected && evm.chainId ? { provider: evm.selected.provider, chainId: evm.chainId } : null
+/** What viem gives the public RPC. */
+const READ_LIMIT_MS = 10_000
+
+/**
+ * The wallet as readClient wants it, or null. For what the page reads by
+ * itself, such as a refresh of Activity: a locked wallet may never answer, and
+ * that has to come to an end. A send the user is making waits for its wallet.
+ */
+export function walletForReads(): ReadingWallet | null {
+  return evm.selected && evm.chainId ? { provider: evm.selected.provider, chainId: evm.chainId, limitMs: READ_LIMIT_MS } : null
 }
 
 function safeGet(k: string) {

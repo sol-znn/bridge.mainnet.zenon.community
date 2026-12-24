@@ -186,7 +186,12 @@ reviewed the same way only after ten minutes, once its network no longer has it
 and its nonce is used or was never seen. A send mined under its own hash with
 other details than were asked for is closed by the same kind of review, without
 the wait, and so is one whose nonce went to a call that is neither the same nor a
-cancel. Mismatches cannot be reviewed. Time passing alone never changes readiness.
+cancel. A review asks the network outside the Web Lock and takes the lock again
+to record the result, against what every tab knows by then: a wallet that never
+answers must not hold up every send. What the page reads through a wallet by
+itself ends after ten seconds without an answer; a send the user is making waits
+for its wallet. Mismatches cannot be reviewed. Time passing alone never changes
+readiness.
 
 The chosen source chain, account, contract, amount, recipient, referral and calldata are captured before awaiting approval. Form controls stay frozen during the operation. Source and economic configuration are checked again before every wallet prompt, including a prompt delayed by the Syrius exclusive queue.
 

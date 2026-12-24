@@ -274,6 +274,7 @@ try {
     const f = window.__fixture, original = '0x'+'a1'.repeat(32), to = '0x'+'34'.repeat(20), request = f.provider.request
     f.provider.request = async (req) => {
       const [asked] = req.params ?? []
+      if (f.silent) { f.asked = true; await f.silent }
       // An RPC that keeps no old state can't say what used the nonce.
       if (f.forgetful && (req.method === 'eth_getTransactionBySenderAndNonce' || req.method === 'eth_getTransactionCount' && req.params[1] !== 'latest')) throw new Error('missing trie node')
       if (asked === original) return null
@@ -305,6 +306,22 @@ try {
   assert.match(changedText, /Approval.*Changed/); assert(changedText.includes(spedUp)); assert(!/Cancelled/.test(changedText))
   assert.equal(await page.$('[data-testid="operation-recovery"]'), null)
   check('a changed send that was then sped up is linked and closed by the user, never called cancelled')
+  await clean()
+  await gone('redeem', 700)
+  await page.waitForSelector('[data-testid="operation-recovery"]')
+  await page.click('[data-testid="operation-recovery"] button::-p-text(Check)'); await page.waitForSelector('[data-testid="hashless-review-ack"]')
+  await page.evaluate(() => { const f = window.__fixture; f.silent = new Promise((resolve) => { f.answer = () => { f.silent = undefined; resolve() } }) })
+  await page.click('[data-testid="hashless-review-ack"]'); await page.click('[data-testid="hashless-review-action"]')
+  await page.waitForFunction(() => window.__fixture.asked)
+  const meanwhile = await page.evaluate(async () => {
+    const f = window.__fixture, to = '0x'+'78'.repeat(20)
+    const { hash } = await f.journalSubmission({ source: 'evm', chainId: 56, account: f.evm.account, kind: 'other-chain-fixture', payload: JSON.stringify({ to, data: '0x1234', value: '0' }) }, () => {}, async () => '0x'+'ef'.repeat(32))
+    return { hash, waiting: !!f.silent && f.operations.entries.find((r) => r.id === 'gone-fixture').droppedAt === undefined }
+  })
+  assert.deepEqual(meanwhile, { hash: '0x'+'ef'.repeat(32), waiting: true })
+  await page.evaluate(() => window.__fixture.answer())
+  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Dismissed. The same send stays blocked.'))
+  check('a wallet that is slow to answer a dismissal holds up no other send')
   await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))

@@ -124,7 +124,10 @@ If another transaction took its place or the network doesn't have it, and there
 is no new hash to paste, tick **My wallet shows it failed, cancelled or
 replaced** and press **Dismiss**, ten minutes after the send at the earliest.
 As with a send that has no hash, the record stays, the identical send stays
-held back, and the hold returns, in every tab, if the original turns up.
+held back, and the hold returns, in every tab, if the original turns up. The
+page asks the network once more before it dismisses. A wallet that leaves a
+question without an answer for ten seconds counts as not answering: the page
+says so and dismisses nothing. Unlock it and try again.
 
 ## When the wallet changed it
 
@@ -155,8 +158,10 @@ unwrap, as a relayed one does: then it goes on.
 
 Web Locks keep two tabs from raising wallet prompts at once. A browser without
 them, or a page on plain HTTP, cannot sign. While another tab holds a prompt,
-Dismiss is refused until that prompt closes. A reply that arrives late is recorded against the
-original send, whichever screen, account or chain is showing by then.
+Dismiss is refused until that prompt closes. The other way round, a Dismiss
+that waits for the network keeps nobody from sending. A reply that arrives late
+is recorded against the original send, whichever screen, account or chain is
+showing by then.
 
 ## When saved history can't be read
 

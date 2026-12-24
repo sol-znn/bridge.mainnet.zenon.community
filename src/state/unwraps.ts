@@ -12,6 +12,7 @@ import { node } from './zenon.ts'
 import { walletForReads } from './evm.ts'
 import { readClient } from '../evm/client.ts'
 import { bridgeAbi } from '../evm/abi.ts'
+import { inTime } from '../core/in-time.ts'
 import { mapLimit } from '../core/paging.ts'
 import { SEPARATOR } from '../core/referral.ts'
 import { isUserAddress } from '../znn/primitives.ts'
@@ -97,13 +98,6 @@ async function look(c: PublicClient, n: NetworkInfo, confirmations: number, w: W
   // A wallet can change networks between two reads, and heights differ widely.
   await sameChain()
   return { to: to > 0n ? to : 0n, since, found }
-}
-
-function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('RPC did not answer')), ms)
-    work.then(resolve, reject).finally(() => clearTimeout(timer))
-  })
 }
 
 const keyOf = (u: FoundUnwrap) => `${u.chainId}:${u.hash}:${u.logIndex}`

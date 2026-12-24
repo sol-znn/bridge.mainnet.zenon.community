@@ -7,6 +7,15 @@
 import { createPublicClient, createWalletClient, custom, http, type PublicClient, type WalletClient, defineChain } from 'viem'
 import { evmChain } from '../config.ts'
 import type { Eip1193Provider } from '../wallet/eip6963.ts'
+import { WalletSilentError } from '../core/errors.ts'
+import { inTime } from '../core/in-time.ts'
+
+export interface ReadingWallet {
+  provider: Eip1193Provider
+  chainId: number
+  /** How long it may take over one request. Without a limit, a wallet that never answers is waited for. */
+  limitMs?: number
+}
 
 export function chainDef(chainId: number) {
   const c = evmChain(chainId)
@@ -21,9 +30,11 @@ export function chainDef(chainId: number) {
 
 const fallbackClients = new Map<number, PublicClient>()
 
-export function readClient(chainId: number, wallet: { provider: Eip1193Provider; chainId: number } | null): PublicClient {
+export function readClient(chainId: number, wallet: ReadingWallet | null): PublicClient {
   if (wallet && wallet.chainId === chainId) {
-    return createPublicClient({ chain: chainDef(chainId), transport: custom(wallet.provider) }) as PublicClient
+    const { provider, limitMs } = wallet
+    const limited = limitMs && { request: (args: Parameters<Eip1193Provider['request']>[0]) => inTime(provider.request(args), limitMs, () => new WalletSilentError()) }
+    return createPublicClient({ chain: chainDef(chainId), transport: custom(limited || provider) }) as PublicClient
   }
   let c = fallbackClients.get(chainId)
   if (!c) {

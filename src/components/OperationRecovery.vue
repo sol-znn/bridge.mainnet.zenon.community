@@ -74,7 +74,7 @@ async function review(operation: Operation) {
     const sure = acknowledged.value[tickKey(operation)] === true
     if (operation.hash) {
       const { reconcileEvm } = await import('../state/reconcile.ts'), check = async (o: Operation) => (outcomes.value[o.id] = await reconcileEvm(reader(o), o))
-      if (altered(operation)) { await reviewAlteredOperation(operation.id, sure, check); return void await refreshActivity() }
+      if (altered(operation)) { await reviewAlteredOperation(operation.id, sure, check); return void refreshActivity() }
       await reviewDroppedOperation(operation.id, sure, check)
     } else await reviewHashlessOperation(operation.id, sure)
     messages.value[operation.id] = 'Dismissed. The same send stays blocked.'
@@ -100,7 +100,8 @@ async function reconcile(operation: Operation) {
       outcomes.value[operation.id] = outcome
       messages.value[operation.id] = outcome === 'resolved' ? 'Confirmed' : FOUND[outcome]
     }
-    await refreshActivity()
+    // This row has its answer. Its buttons don't wait for the whole history.
+    void refreshActivity()
   } catch (error) { toastError(error) }
   finally { busy.value[operation.id] = false }
 }
