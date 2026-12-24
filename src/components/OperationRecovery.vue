@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Download } from '@lucide/vue'
 import StatusChip from './StatusChip.vue'
-import { operations, dismissed, droppable, needsLook, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
+import { operations, dismissed, droppable, needsLook, repeatable, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
 import type { EvmOutcome } from '../state/reconcile.ts'
 import { api, node } from '../state/zenon.ts'
 import { readClient } from '../evm/client.ts'
@@ -64,6 +64,8 @@ const tickOf = (o: Operation) => TICK[!o.hash ? 'hashless' : altered(o) ? 'alter
 // A tick is for the statement it stood next to, not for the one a check puts in its place.
 const tickKey = (o: Operation) => `${o.id} ${tickOf(o)}`
 const reader = (o: Operation) => readClient(o.chainId, walletForReads())
+const DISMISSED = { repeat: 'Dismissed. You can send it again.', hold: 'Dismissed. The same send stays blocked.' }
+const dismissal = (o: Operation) => DISMISSED[repeatable(o) ? 'repeat' : 'hold']
 const landed = (o: Operation) => o.replacedBy ?? o.hash!
 const canReview = (o: Operation) => (altered(o) || !dismissed(o)) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && (altered(o) || droppable(outcomes.value[o.id])) : o.state === 'unknown')
 const reviewIn = (o: Operation) => altered(o) ? 0 : o.createdAt + (o.hash ? DROPPED_REVIEW_DELAY_SECONDS : UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
@@ -77,7 +79,7 @@ async function review(operation: Operation) {
       if (altered(operation)) { await reviewAlteredOperation(operation.id, sure, check); return void refreshActivity() }
       await reviewDroppedOperation(operation.id, sure, check)
     } else await reviewHashlessOperation(operation.id, sure)
-    messages.value[operation.id] = 'Dismissed. The same send stays blocked.'
+    messages.value[operation.id] = dismissal(operation)
   } catch (error) { toastError(error) }
   finally { busy.value[operation.id] = false }
 }
@@ -150,7 +152,7 @@ function exportAndReset() {
           {{ reviewIn(operation) > 0 ? `Dismiss in ${duration(reviewIn(operation))}` : altered(operation) ? 'Close' : 'Dismiss' }}
         </button>
       </div>
-      <p v-if="dismissed(operation) && !messages[operation.id] && !altered(operation)" class="text-sm text-soft">Dismissed. The same send stays blocked.</p>
+      <p v-if="dismissed(operation) && !messages[operation.id] && !altered(operation)" class="text-sm text-soft">{{ dismissal(operation) }}</p>
       <p v-if="messages[operation.id] && !altered(operation)" class="text-sm text-soft" role="status">{{ messages[operation.id] }}</p>
     </div>
   </section>

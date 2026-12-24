@@ -180,7 +180,9 @@ same publication Web Lock excludes review while another tab still owns a request
 Review preserves the unresolved record and permits a different request; it does
 not assert nonpublication or resolve the original operation. The same encoded
 request stays blocked, as does the same recorded swap economic intent under a
-refreshed quote or different router. A later original hash restores the account
+refreshed quote or different router. The exceptions are calls that move nothing
+the second time: the EVM redeem, whose request the contract pays once, and
+Zenon calls without an amount. A later original hash restores the account
 pause until its exact evidence is reconciled. A send whose hash is known can be
 reviewed the same way only after ten minutes, once its network no longer has it
 and its nonce is used or was never seen. A send mined under its own hash with

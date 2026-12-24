@@ -189,6 +189,17 @@ function sameRequest(previous: OperationIntent, next: OperationIntent): boolean 
   return false
 }
 
+/**
+ * Whether making it twice moves nothing twice, so that a dismissed one is no
+ * reason to refuse another. The bridge contract pays each redeem once, however
+ * often it is asked. On Zenon the same goes for every call the page makes
+ * without an amount: redeem, cancel a stake, collect a reward. A wrap, an
+ * unwrap, a stake or a swap would be made a second time.
+ */
+export function repeatable(intent: OperationIntent): boolean {
+  return intent.source === 'evm' ? intent.kind === 'redeem' : BigInt(JSON.parse(intent.payload).amount) === 0n
+}
+
 /** Neither settled nor waiting for a wallet: only what happened to it is unknown. */
 const undecided = (record: Operation) => (record.state === 'unknown' || record.state === 'submitted') && !record.reportedHashes?.length
 
@@ -205,7 +216,7 @@ export const needsLook = (outcome: EvmOutcome | undefined) => outcome === 'alter
 
 export function unresolvedOperation(source: OperationIntent['source'], chainId: number, account: string, intent?: OperationIntent): Operation | undefined {
   return operations.entries.find((r) => r.source === source && r.chainId === chainId && r.account.toLowerCase() === account.toLowerCase() &&
-    !terminal(r.state) && (!dismissed(r) || intent && sameRequest(r, intent)))
+    !terminal(r.state) && (!dismissed(r) || intent && sameRequest(r, intent) && !(repeatable(r) && repeatable(intent))))
 }
 
 /** Nothing is reviewed while a tab still holds the wallet prompt the review is about. */

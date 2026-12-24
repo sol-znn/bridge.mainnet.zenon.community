@@ -62,8 +62,9 @@ sequenceDiagram
 4. If the wallet shows nothing, close its prompt, wait a minute, tick **Not in
    my wallet's pending or history** and press **Dismiss**. The record stays,
    across reloads. The identical send stays held back, even with a fresh quote
-   or another router. A different send is allowed. If the original hash turns
-   up later, the hold comes back until that transaction is checked.
+   or another router; [some calls](#what-a-dismissal-allows) can be made again. A
+   different send is allowed. If the original hash turns up later, the hold comes
+   back until that transaction is checked.
 5. If you sped it up or cancelled it in the wallet, see
    [below](#when-the-wallet-replaced-it). If you changed it there before
    sending, such as an approval's amount, see
@@ -128,6 +129,20 @@ held back, and the hold returns, in every tab, if the original turns up. The
 page asks the network once more before it dismisses. A wallet that leaves a
 question without an answer for ten seconds counts as not answering: the page
 says so and dismisses nothing. Unlock it and try again.
+
+## What a dismissal allows
+
+A dismissed send may still land, so the page doesn't make the same one again:
+a wrap, an unwrap, a stake or a swap would then be made twice, and an approval
+that lands late leaves an allowance you don't expect. Change the amount if you
+need another one.
+
+Some calls move nothing the second time, and those can be sent again:
+
+- a **redeem** on the EVM side: the bridge contract pays each request once, and
+  only after its two steps;
+- on Zenon, every call the page makes without an amount: **redeem**, **cancel a
+  stake** and **collect rewards**.
 
 ## When the wallet changed it
 

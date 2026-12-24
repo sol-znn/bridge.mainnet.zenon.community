@@ -320,8 +320,12 @@ try {
   })
   assert.deepEqual(meanwhile, { hash: '0x'+'ef'.repeat(32), waiting: true })
   await page.evaluate(() => window.__fixture.answer())
-  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Dismissed. The same send stays blocked.'))
-  check('a wallet that is slow to answer a dismissal holds up no other send')
+  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Dismissed. You can send it again.'))
+  assert.equal(await page.evaluate(async () => {
+    const f = window.__fixture, { source, chainId, account, kind, payload } = f.operations.entries.find((r) => r.id === 'gone-fixture')
+    return (await f.journalSubmission({ source, chainId, account, kind, payload }, () => {}, async () => '0x'+'a3'.repeat(32))).hash
+  }), '0x'+'a3'.repeat(32))
+  check('a wallet that is slow to answer a dismissal holds up no other send, and a dismissed redeem can be made again')
   await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))

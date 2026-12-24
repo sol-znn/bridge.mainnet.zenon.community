@@ -462,6 +462,44 @@ describe('the lock that every send needs', () => {
   })
 })
 
+describe('a dismissed send that moves nothing twice', () => {
+  const zenon = { toAddress: 'z1qxemdeddedxdrydgexxxxxxxxxxxxxxxmqgr0d', amount: '0', tokenStandard: 'zts1znnxxxxxxxxxxxxx9z4ulx', data: 'aGk=', fromBlockHash: '00'.repeat(32), blockType: 2 }
+  const call = { source: 'zenon' as const, chainId: 1, account: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d', kind: 'zenon-send', payload: JSON.stringify(zenon) }
+  const redeem = { ...intent, kind: 'redeem' }
+  it('lets a redeem on the EVM side be made again, before and after a reload', async () => {
+    const x = await import('../../src/state/operations.ts')
+    await x.journalSubmission(redeem, () => {}, async () => hash); const id = x.operations.entries[0].id
+    expect(() => x.beginOperation(redeem)).toThrow('unconfirmed')
+    vi.setSystemTime(Date.now() + 600_000); await x.reviewDroppedOperation(id, true, async () => 'missing')
+    x.restoreOperations()
+    await expect(x.journalSubmission(redeem, () => {}, async () => other)).resolves.toMatchObject({ hash: other })
+    // The one just sent holds the next, as any does.
+    expect(() => x.beginOperation(redeem)).toThrow('unconfirmed')
+    expect(x.operations.entries.map((r) => r.hash)).toEqual([hash, other])
+  })
+  it('lets one without a hash be made again, on either side', async () => {
+    for (const again of [redeem, call]) {
+      const x = await import('../../src/state/operations.ts')
+      await expect(x.journalSubmission(again, () => {}, async () => { throw new Error('Lost') })).rejects.toThrow('Lost')
+      vi.setSystemTime(Date.now() + 60_000); expect(() => x.beginOperation(again)).toThrow('unconfirmed')
+      await x.reviewHashlessOperation(x.operations.entries[0].id, true); expect(x.beginOperation(again).state).toBe('awaiting-wallet')
+      storage.clear(); vi.resetModules()
+    }
+  })
+  it('keeps every other one back', async () => {
+    const amount = { ...call, payload: JSON.stringify({ ...zenon, amount: '1' }) }
+    for (const once of [intent, { ...intent, kind: 'approve' }, { ...intent, kind: 'swap' }, { ...intent, kind: 'add-liquidity' }, amount]) {
+      const x = await import('../../src/state/operations.ts')
+      await expect(x.journalSubmission(once, () => {}, async () => { throw new Error('Lost') })).rejects.toThrow('Lost')
+      vi.setSystemTime(Date.now() + 60_000); await x.reviewHashlessOperation(x.operations.entries[0].id, true)
+      expect(() => x.beginOperation(once)).toThrow('unconfirmed')
+      // The label of a call does not make it another one.
+      if (once.source === 'evm') expect(() => x.beginOperation({ ...once, kind: 'redeem' })).toThrow('unconfirmed')
+      storage.clear(); vi.resetModules()
+    }
+  })
+})
+
 describe('the journal keeps replacements honest', () => {
   it('refuses a replaced state that names nothing, or names the original', async () => {
     const x = await lost(5)
