@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { wrapFee, wrapReceive, unwrapReceive, wrapAmountFor, unwrapAmountFor, roundestAmount, wrapEstimate } from '../../src/core/fees.ts'
 import { formatUnits, parseUnits, unitsToInput, duration, clock, shorten } from '../../src/core/format.ts'
+import { payoutBlocker } from '../../src/core/payout.ts'
 import { wrapStatus, wrapStateFromRevert, unwrapStatus, UINT256_MAX, isAffiliateEntry } from '../../src/core/status.ts'
 import { requestPlasma, canRequest, hasNoPlasma } from '../../src/core/plasmaBot.ts'
 import { parseJsonSafe } from '../../src/znn/client.ts'
@@ -45,6 +46,28 @@ describe('fees', () => {
   })
 })
 
+describe('payout: what the EVM bridge can hand out', () => {
+  const route = { pair: { minAmount: 100_000_000n, feePercentage: 300 }, evm: { symbol: 'wZNN', decimals: 8 } }
+  it('is without limit for a token the bridge mints', () => {
+    expect(payoutBlocker({ ...route, reserve: null }, 10n ** 30n)).toBe('')
+  })
+  it('is what the bridge holds of any other, to the unit', () => {
+    const r = { ...route, reserve: 150_000_000n }
+    expect(payoutBlocker(r)).toBe('')
+    expect(payoutBlocker(r, 150_000_000n)).toBe('')
+    expect(payoutBlocker(r, 150_000_001n)).toBe('Bridge holds only 1.5 wZNN')
+  })
+  it('closes the direction when not even the smallest wrap could be paid', () => {
+    expect(payoutBlocker({ ...route, reserve: 0n })).toBe('Bridge holds no wZNN')
+    // The smallest wrap is 1 ZNN, 0.97 of it after the fee.
+    expect(payoutBlocker({ ...route, reserve: 96_999_999n })).toBe('Bridge holds only 0.969999 wZNN')
+    expect(payoutBlocker({ ...route, reserve: 97_000_000n })).toBe('')
+    // A route with no minimum is not open with nothing behind it, and dust is nothing.
+    expect(payoutBlocker({ ...route, pair: { minAmount: 0n, feePercentage: 0 }, reserve: 0n })).toBe('Bridge holds no wZNN')
+    expect(payoutBlocker({ ...route, evm: { symbol: 'LP', decimals: 18 }, reserve: 5n })).toBe('Bridge holds no LP')
+  })
+})
+
 describe('format', () => {
   it('parses and prints base units without floats', () => {
     expect(parseUnits('1.5', 8)).toBe(150_000_000n)
@@ -81,10 +104,34 @@ describe('wrap status', () => {
     expect(wrapStatus({ ...base, redeemBlock: 850n }).state).toBe('finish')
     expect(wrapStatus({ ...base, redeemBlock: UINT256_MAX }).state).toBe('done')
   })
+  it('waits for a new signature only while the contract would still ask for one', () => {
+    expect(wrapStatus({ ...base, staleSignature: true })).toMatchObject({ state: 'resign', note: expect.stringContaining('signs it again') })
+    expect(wrapStatus({ ...base, staleSignature: true })).not.toHaveProperty('step')
+    // The second redeem compares the parameters with the first and looks at no signature.
+    expect(wrapStatus({ ...base, staleSignature: true, redeemBlock: 851n }).state).toBe('delay')
+    expect(wrapStatus({ ...base, staleSignature: true, redeemBlock: 850n }).state).toBe('finish')
+    expect(wrapStatus({ ...base, staleSignature: true, redeemBlock: UINT256_MAX }).state).toBe('done')
+    // Not signed at all is still the first signature's wait.
+    expect(wrapStatus({ ...base, signature: '', staleSignature: true }).state).toBe('signing')
+  })
+  it('holds back only the redeem that pays, when the bridge is short', () => {
+    // bridge.sol looks at no balance in the first one, and past it no new key can stop the request.
+    expect(wrapStatus({ ...base, unfunded: true })).toMatchObject({ state: 'redeem', step: '1/2', note: expect.stringContaining('This step works now') })
+    expect(wrapStatus(base)).not.toHaveProperty('note')
+    for (const redeemBlock of [851n, 850n]) {
+      expect(wrapStatus({ ...base, redeemBlock, unfunded: true })).toMatchObject({ state: 'unfunded', note: expect.stringContaining('holds too little') })
+    }
+    expect(wrapStatus({ ...base, redeemBlock: UINT256_MAX, unfunded: true }).state).toBe('done')
+    expect(wrapStatus({ ...base, staleSignature: true, unfunded: true }).state).toBe('resign')
+  })
+  it('does not call a request the administrator revoked done', () => {
+    expect(wrapStatus({ ...base, redeemBlock: UINT256_MAX, revoked: true })).toEqual({ state: 'revoked', label: 'Revoked', tone: 'danger' })
+  })
   it('maps bridge.sol revert reasons', () => {
     expect(wrapStateFromRevert('execution reverted: redeem: Nonce already redeemed')).toBe('done')
     expect(wrapStateFromRevert('redeem: Not redeemable yet')).toBe('delay')
-    expect(wrapStateFromRevert('redeem: Wrong signature')).toBe('failed')
+    expect(wrapStateFromRevert('redeem: Wrong signature')).toBe('resign')
+    expect(wrapStateFromRevert('ERC20: transfer amount exceeds balance')).toBe('unfunded')
     expect(wrapStateFromRevert('something else')).toBeNull()
   })
 })

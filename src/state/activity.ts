@@ -10,7 +10,9 @@ import { evm, walletForReads } from './evm.ts'
 import { bridge, nodeContext, routeByEvmToken, routeByZts } from './bridge.ts'
 import { readClient } from '../evm/client.ts'
 import { bridgeAbi } from '../evm/abi.ts'
-import { wrapStatus, unwrapStatus, isAffiliateEntry, type Status } from '../core/status.ts'
+import { RpcError } from '../znn/client.ts'
+import { canPay } from '../core/payout.ts'
+import { UINT256_MAX, wrapStatus, unwrapStatus, isAffiliateEntry, type Status } from '../core/status.ts'
 import type { UnwrapRequest, WrapRequest } from '../znn/api.ts'
 import { allPages, mapLimit } from '../core/paging.ts'
 import { isAddress, parseZts } from '../znn/primitives.ts'
@@ -72,13 +74,25 @@ export interface Item {
   context: string
 }
 
+/** What the EVM bridge says about a signed request. */
+export interface RedeemRead {
+  /** `redeemsInfo(id).blockNumber`: zero before the first redeem, the largest number once it is over. */
+  block: string
+  /** Over without a first redeem: only the administrator ends one that way. */
+  revoked: boolean
+  /** Not redeemed yet, and signed by a key the bridge has since replaced. */
+  stale: boolean
+}
+
 export const activity = reactive({
   local: load(),
   items: [] as Item[],
   loading: false,
   loadedOnce: false,
+  /** Addresses whose history the node refuses. The rows leave out what they hold. */
+  unread: [] as string[],
   /** Node/chain/contract/request identity -> a current EVM redeem read. */
-  redeemBlocks: {} as Record<string, string>,
+  redeemBlocks: {} as Record<string, RedeemRead>,
   evmBlocks: {} as Record<number, string>,
   busy: {} as Record<string, boolean>,
   /** When items were last built: countdowns run from here. */
@@ -200,7 +214,7 @@ export function refreshActivity(): Promise<void> {
   if (active?.key === key) return active.promise
   const request = ++requestId
   const current = () => request === requestId && a === api.value && historyContext() === key
-  if (activity.context !== key) { activity.items = []; activity.redeemBlocks = {}; activity.evmBlocks = {}; activity.loadedOnce = false }
+  if (activity.context !== key) { activity.items = []; activity.unread = []; activity.redeemBlocks = {}; activity.evmBlocks = {}; activity.loadedOnce = false }
   activity.context = key
   activity.loading = true
   activity.readAt = 0
@@ -216,9 +230,18 @@ export function refreshActivity(): Promise<void> {
       }
       const { evmAddrs, zAddrs } = addresses()
       const local = localHere().map((r) => ({ ...r }))
+      // go-zenon refuses the whole history of a recipient with one unwrap from a
+      // network it no longer lists. That address is named and the others are
+      // shown. Any other failure may pass, and is the whole read's: see below.
+      const unread = new Set<string>(), refused = new Set<string>()
+      const orRefused = <T>(read: Promise<T>, instead: T, note: () => void): Promise<T> => read.catch((error) => {
+        if (!(error instanceof RpcError && error.isUnknownNetwork)) throw error
+        note()
+        return instead
+      })
       const [wrapLists, unwrapLists] = await Promise.all([
-        mapLimit(evmAddrs, (address) => allPages((index, size) => a.wrapsTo(address, index, size), current)),
-        mapLimit(zAddrs, (address) => allPages((index, size) => a.unwrapsTo(address, index, size), current)),
+        mapLimit(evmAddrs, (address) => orRefused(allPages((index, size) => a.wrapsTo(address, index, size), current), [], () => unread.add(address))),
+        mapLimit(zAddrs, (address) => orRefused(allPages((index, size) => a.unwrapsTo(address, index, size), current), [], () => unread.add(address))),
       ])
       const allWraps = dedupe(wrapLists.flat(), (w) => `${w.networkClass}:${w.chainId}:${w.id}`)
       const allUnwraps = dedupe(unwrapLists.flat(), (u) => `${u.networkClass}:${u.chainId}:${u.transactionHash}:${u.logIndex}`)
@@ -246,7 +269,7 @@ export function refreshActivity(): Promise<void> {
             } catch { continue /* pending exact receipt: never discover a hash from history */ }
           }
           if (!allUnwraps.some((u) => u.transactionHash.replace(/^0x/, '').toLowerCase() === r.txHash.slice(2).toLowerCase() && u.logIndex === logIndex && u.chainId === r.chainId)) {
-            const exact = await a.unwrapByHashAndLog(r.txHash, logIndex)
+            const exact = await orRefused(a.unwrapByHashAndLog(r.txHash, logIndex), null, () => { unread.add(r.toAddress); refused.add(r.txHash) })
             if (exact && exact.chainId === r.chainId && exact.toAddress === r.toAddress) allUnwraps.push(exact)
           }
         }
@@ -257,6 +280,8 @@ export function refreshActivity(): Promise<void> {
       activity.evmBlocks = blocks
       activity.items = build(allWraps, allUnwraps)
       activity.builtAt = Date.now() / 1000
+      for (const i of activity.items) if (refused.has(i.sourceTx)) i.status = { state: 'unavailable', label: 'Status unavailable', tone: 'dim' }
+      activity.unread = [...unread]
       activity.readAt = Date.now()
       activity.loadedOnce = true
       activity.error = ''
@@ -283,19 +308,40 @@ function dedupe<T>(list: T[], key: (x: T) => string): T[] {
   return [...m.values()]
 }
 
-async function readEvmRedeems(wraps: WrapRequest[], current: () => boolean): Promise<[Record<string, string>, Record<number, string>]> {
-  const redeemBlocks: Record<string, string> = {}, evmBlocks: Record<number, string> = {}
+/**
+ * Whether the contract would refuse the signature a first redeem needs. The
+ * curve code is loaded for the few requests still at that point. A page left
+ * open across a release may fail to load it, and then the redeem is offered as
+ * it always was: it is simulated before it is sent.
+ */
+async function isStale(w: WrapRequest, contract: `0x${string}`, key: Promise<string>): Promise<boolean> {
+  const lib = await import('../core/wrapSignature.ts').catch(() => null)
+  if (!lib) return false
+  const signer = lib.wrapSigner({ networkClass: w.networkClass, chainId: w.chainId, bridge: contract, id: w.id, to: w.toAddress as `0x${string}`,
+    token: w.tokenAddress as `0x${string}`, amountMinusFee: w.amount - w.fee }, w.signature)
+  if (signer === await key) return false
+  // Zenon has a new key and this contract has yet to take it: nothing to sign again, and no redeem yet either.
+  if (signer && signer === lib.keyAddress(bridge.info?.decompressedTssECDSAPubKey ?? '')) throw new Error('The two sides of the bridge hold different keys')
+  return true
+}
+
+async function readEvmRedeems(wraps: WrapRequest[], current: () => boolean): Promise<[Record<string, RedeemRead>, Record<number, string>]> {
+  const redeemBlocks: Record<string, RedeemRead> = {}, evmBlocks: Record<number, string> = {}
   for (const chainId of new Set(wraps.filter((w) => w.signature).map((w) => w.chainId))) {
     const net = bridge.networks.find((n) => n.chainId === chainId)
     if (!net || !current()) continue
     const c = readClient(chainId, walletForReads())
     try {
       if (await c.getChainId() !== chainId) continue
+      const contract = net.contractAddress as `0x${string}`
+      // The key in force on this chain now. Only a first redeem is checked against it, so only those wait for it.
+      const key = c.readContract({ address: contract, abi: bridgeAbi, functionName: 'tss' }).then((address) => address.toLowerCase())
+      key.catch(() => { /* leaves those unread, below */ })
       await mapLimit(wraps.filter((r) => r.chainId === chainId && r.signature), async (w) => {
         if (!current()) return
         try {
-          const [bn] = await c.readContract({ address: net.contractAddress as `0x${string}`, abi: bridgeAbi, functionName: 'redeemsInfo', args: [BigInt('0x' + w.id)] })
-          redeemBlocks[redeemKey(w)] = bn.toString()
+          const [bn, paramsHash] = await c.readContract({ address: contract, abi: bridgeAbi, functionName: 'redeemsInfo', args: [BigInt('0x' + w.id)] })
+          redeemBlocks[redeemKey(w)] = { block: bn.toString(), revoked: bn === UINT256_MAX && BigInt(paramsHash) === 0n, stale: bn === 0n && await isStale(w, contract, key) }
         } catch { /* unread is explicit; never reuse a completed cache after failure */ }
       })
       if (current() && await c.getChainId() === chainId) evmBlocks[chainId] = (await c.getBlockNumber({ cacheTime: 0 })).toString()
@@ -316,7 +362,8 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
 
   for (const w of wraps) {
     const route = routeByZts(w.chainId, w.tokenStandard)
-    const rb = activity.redeemBlocks[redeemKey(w)]
+    const read = activity.redeemBlocks[redeemKey(w)]
+    const rb = read?.block
     const eb = activity.evmBlocks[w.chainId]
     const net = bridge.evmNetworks[w.chainId]
     items.push({
@@ -340,6 +387,9 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
         evmBlock: eb === undefined ? null : BigInt(eb),
         redeemDelay: route?.evmInfo?.redeemDelay ?? null,
         evmBlockSeconds: net?.blockTime ?? 12,
+        revoked: read?.revoked,
+        staleSignature: read?.stale,
+        unfunded: route?.pair.tokenAddress.toLowerCase() === w.tokenAddress.toLowerCase() && !canPay(route, w.amount - w.fee),
       }),
     })
   }
@@ -403,8 +453,8 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
   return items.sort((a, b) => b.createdAt - a.createdAt)
 }
 
-/** Pending items need watching; done ones do not. */
-export const pendingCount = () => activity.items.filter((i) => !['done', 'revoked', 'failed'].includes(i.status.state)).length
+/** Pending items need watching; done ones do not, nor those only the bridge's administrators can move. */
+export const pendingCount = () => activity.items.filter((i) => !['done', 'revoked', 'failed', 'resign', 'unfunded'].includes(i.status.state)).length
 export const actionCount = () => activity.items.filter((i) => ['redeem', 'finish'].includes(i.status.state)).length
 
 export function startActivity() {
@@ -423,7 +473,7 @@ export function startActivity() {
   )
   watch(
     () => [api.value, node.epoch, node.chainId, evm.account, evm.chainId, evm.selected, syrius.address, bridge.loaded],
-    () => { requestId++; active = null; activity.readAt = 0; if (activity.context !== historyContext()) activity.items = []; void refreshActivity() },
+    () => { requestId++; active = null; activity.readAt = 0; if (activity.context !== historyContext()) { activity.items = []; activity.unread = [] } void refreshActivity() },
     { flush: 'sync' },
   )
 }

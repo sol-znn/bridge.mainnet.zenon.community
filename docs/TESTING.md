@@ -20,10 +20,10 @@ themselves.
 | File | Checks |
 |---|---|
 | `abi.test.ts` | Method ids equal the selectors on the mainnet bridge chain; `WrapToken` and `Redeem` call data byte for byte equal to mainnet blocks; liquidity calls |
-| `signatures.test.ts` | A wrap signed by the mainnet orchestrators recovers to the bridge's TSS key through the app's message layout and `evmSignature` |
+| `signatures.test.ts` | A wrap signed by the mainnet orchestrators recovers to the bridge's TSS key through the app's message layout and `evmSignature`, and to no key for another request; what the contract would refuse as a signature names nobody |
 | `referral.test.ts` | Codes equal the original app's; first referral wins; the unwrap suffix is the decoded address |
-| `core.test.ts` | Fees (against a real mainnet wrap), formatting, wrap and unwrap status, revert reasons, affiliate metadata, the plasma bot call, big-integer JSON |
-| `swap.test.ts` | Each router's request and the reading of its answer (shapes recorded 2026-10-13); a quote naming any contract but that router's, or another amount, is refused and not shopped elsewhere; KyberSwap on one chain, Across on two, LI.FI as the fallback; router availability; transfer status, time, prices |
+| `core.test.ts` | Fees (against a real mainnet wrap), formatting, wrap and unwrap status, what the EVM bridge can pay out, revert reasons, affiliate metadata, the plasma bot call, big-integer JSON |
+| `swap.test.ts` | Each router's request and the reading of its answer (shapes recorded 2026-10-13); a quote naming any contract but that router's, or another amount, is refused and not shopped elsewhere; KyberSwap on one chain, Across on two, LI.FI as the fallback; router availability; transfer status, time, prices and what a swap costs |
 | `errors.test.ts` | Thrown errors as shown: viem's wallet rejection text becomes "Declined in wallet", wallet states name the remedy, a revert shows the contract's reason, anything else is one line of 80 characters |
 | `orchestrators.test.ts` | The health verdict: halted, key generation, stalled (mainnet as read on 2026-10-12), delayed, online, idle |
 | `validation.test.ts` | RPC schema bounds, exact identities and malformed/oversized values |
@@ -40,7 +40,7 @@ themselves.
 | `bip39-wordlist.test.ts` | The lab's English wordlist loads from both BIP39 export layouts and a malformed list is refused |
 | `readiness.test.ts` | Cold-start minimum height and five-node exact recent hash/chain agreement |
 | `compile.test.ts` | Source/compiler/import/settings cache identity |
-| `state.test.ts` | Retired node/account scopes, atomic refresh and bounded histories |
+| `state.test.ts` | Retired node/account scopes, atomic refresh and bounded histories; redeems the EVM bridge would refuse (an earlier key, too little held, revoked); an address the node refuses, beside failures that may pass |
 | `swap-fork.test.ts` | Owned loopback fork preflight, paired RPC responses and refusal before writes |
 | `notices.test.ts` | Exact dependency/font attribution bytes, deterministic manifests, substitution/link/path refusal and preservation of existing output |
 | `wallet-adapters.test.ts` | Serialized Syrius prompts, explicit cooldown-only retries, original response ownership, legacy timeout/rejection and event disposal |
@@ -79,7 +79,13 @@ evidence, later original-hash adoption, storage failures and another tab's activ
 wallet lock. Health opt-in checks retain hard configuration, halt, route, TSS and
 node authority.
 
-Liquidity cases cover unavailable/substituted pools, reverted approvals, LP completion postconditions, zero/halted/unavailable programs, source changes before a queued stake, complete paginated stake history, expiry cancellation and submitted-only collection. These fixtures do not establish DEX contract behavior, real LP minting, stake economics or a production reward cycle. Results and screenshots are written to ignored `.browser-results`.
+Redeem and route cases give the fixture bridge a second key, a token it does not
+mint and an address its node refuses: which rows keep a button, what the form and
+Status say, and that a balance which drops before the wallet prompt stops the send.
+Price cases cover a token with no market of its own and the cost of a swap by what
+the pools say a token is worth.
+
+Liquidity cases cover a node that names its chain late or never, unavailable/substituted pools, reverted approvals, LP completion postconditions, zero/halted/unavailable programs, source changes before a queued stake, complete paginated stake history, expiry cancellation and submitted-only collection. These fixtures do not establish DEX contract behavior, real LP minting, stake economics or a production reward cycle. Results and screenshots are written to ignored `.browser-results`.
 
 Browser launch keeps Chromium's default sandbox. On Ubuntu 24.04, the qualification workflow loads a root-owned AppArmor profile granting user namespaces to the exact pinned headless-shell executable and retains that profile with its evidence artifact. A browser launch failure fails qualification. Local Linux environments may need the corresponding [Chromium namespace configuration](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md).
 

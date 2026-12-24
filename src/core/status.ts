@@ -2,7 +2,9 @@
 //
 // Wrap (Zenon to EVM): the Zenon request is final, then signed by the
 // orchestrators, then redeemed on the EVM bridge in two calls separated by the
-// token's redeemDelay blocks (HyperCore bridge.sol `redeem`).
+// token's redeemDelay blocks (HyperCore bridge.sol `redeem`). The first call
+// needs a signature by the key the bridge holds then, and the second, for a
+// token the bridge does not mint, needs the bridge to hold the amount.
 //
 // Unwrap (EVM to Zenon): the orchestrators register the EVM log on Zenon with
 // a signature, then the recipient redeems after redeemDelay momentums, unless
@@ -10,7 +12,7 @@
 
 export type Tone = 'ok' | 'wait' | 'warn' | 'danger' | 'dim'
 
-export type WrapState = 'unavailable' | 'confirming' | 'signing' | 'redeem' | 'delay' | 'finish' | 'done' | 'failed'
+export type WrapState = 'unavailable' | 'confirming' | 'signing' | 'resign' | 'unfunded' | 'redeem' | 'delay' | 'finish' | 'done' | 'revoked'
 export type UnwrapState = 'signing' | 'delay' | 'redeem' | 'done' | 'revoked'
 
 export interface Status<S extends string> {
@@ -21,6 +23,8 @@ export interface Status<S extends string> {
   eta?: number
   /** "1/2", "2/2" for the two EVM redeems. */
   step?: string
+  /** What it waits for, or will, where the label cannot say it all. */
+  note?: string
 }
 
 export const UINT256_MAX = (1n << 256n) - 1n
@@ -36,11 +40,15 @@ export interface WrapInputs {
   /** EVM `tokensInfo(token).redeemDelay`, in blocks. */
   redeemDelay: bigint | null
   evmBlockSeconds: number
-  failed?: boolean
+  /** The administrator revoked it before its first redeem. */
+  revoked?: boolean
+  /** Signed by a key the EVM bridge has since replaced, so it would refuse the first redeem. */
+  staleSignature?: boolean
+  /** The EVM bridge pays this token from its own balance, and holds less than this. */
+  unfunded?: boolean
 }
 
 export function wrapStatus(i: WrapInputs): Status<WrapState> {
-  if (i.failed) return { state: 'failed', label: 'Failed', tone: 'danger' }
   if (i.confirmationsToFinality > 0 && !i.signature) {
     return {
       state: 'confirming',
@@ -51,8 +59,20 @@ export function wrapStatus(i: WrapInputs): Status<WrapState> {
   }
   if (!i.signature) return { state: 'signing', label: 'Signing', tone: 'wait' }
   if (i.redeemBlock === null) return { state: 'unavailable', label: 'Status unavailable', tone: 'dim' }
+  if (i.revoked) return { state: 'revoked', label: 'Revoked', tone: 'danger' }
   if (i.redeemBlock === UINT256_MAX) return { state: 'done', label: 'Done', tone: 'ok' }
-  if (i.redeemBlock === 0n) return { state: 'redeem', label: 'Redeem', tone: 'warn', step: '1/2' }
+  // The contract looks at the signature in the first redeem only: past it, a new key changes nothing.
+  if (i.redeemBlock === 0n && i.staleSignature) {
+    return { state: 'resign', label: 'Needs new signature', tone: 'danger', note: 'The bridge changed its key after signing this. It can be redeemed once the bridge signs it again.' }
+  }
+  // Nor at what it holds, before the second. The first is worth having early: past it, a new key cannot stop the request.
+  if (i.redeemBlock === 0n) {
+    return { state: 'redeem', label: 'Redeem', tone: 'warn', step: '1/2',
+      ...(i.unfunded && { note: 'This step works now. The next one has to wait until the bridge contract holds enough of this token.' }) }
+  }
+  if (i.unfunded) {
+    return { state: 'unfunded', label: 'Bridge lacks funds', tone: 'danger', note: 'The bridge contract holds too little of this token to pay it. It can be redeemed once the contract holds enough.' }
+  }
   if (i.evmBlock === null || i.redeemDelay === null) return { state: 'unavailable', label: 'Status unavailable', tone: 'dim' }
   // bridge.sol: `(redeemInfo.blockNumber + redeemDelay) < block.number`, where
   // block.number is the block the second redeem lands in, at best latest + 1.
@@ -77,7 +97,8 @@ export function wrapStateFromRevert(message: string): WrapState | null {
   const m = message.toLowerCase()
   if (m.includes('nonce already redeemed')) return 'done'
   if (m.includes('not redeemable yet')) return 'delay'
-  if (m.includes('wrong signature') || m.includes('invalid signature') || m.includes('signature length')) return 'failed'
+  if (m.includes('wrong signature') || m.includes('invalid signature') || m.includes('signature length')) return 'resign'
+  if (m.includes('transfer amount exceeds balance')) return 'unfunded'
   return null
 }
 

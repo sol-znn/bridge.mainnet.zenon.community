@@ -36,7 +36,8 @@ import { wrapTokenBlock, redeemBlock } from '../src/znn/api.ts'
 import { ZNN_ZTS } from '../src/znn/primitives.ts'
 import { bridgeAbi, erc20Abi } from '../src/evm/abi.ts'
 import { wrapFee, unwrapReceive } from '../src/core/fees.ts'
-import { wrapStatus, unwrapStatus, evmSignature, isAffiliateEntry, AFFILIATE_LOG_INDEX, wrapStateFromRevert } from '../src/core/status.ts'
+import { wrapStatus, unwrapStatus, evmSignature, isAffiliateEntry, AFFILIATE_LOG_INDEX, UINT256_MAX, wrapStateFromRevert } from '../src/core/status.ts'
+import { wrapSigner } from '../src/core/wrapSignature.ts'
 import { recipientString } from '../src/core/referral.ts'
 import { assessHealth } from '../src/core/orchestrators.ts'
 
@@ -52,12 +53,14 @@ const znnBalance = async (who: string) => (await zapi.balances(who))[ZNN_ZTS] ??
 /** The wrap's status exactly as state/activity.ts computes it. */
 async function statusOfWrap(id: string) {
   const w = (await zapi.wrapById(id))!
-  const [[redeemBlockNumber], evmBlock, info] = await Promise.all([
+  const [[redeemBlockNumber, paramsHash], evmBlock, info, key] = await Promise.all([
     evmPublic.readContract({ address: d.bridge, abi: bridgeAbi, functionName: 'redeemsInfo', args: [BigInt('0x' + id)] }),
     // viem caches the block number for a few seconds; the test mines in between.
     evmPublic.getBlockNumber({ cacheTime: 0 }),
     evmPublic.readContract({ address: d.bridge, abi: bridgeAbi, functionName: 'tokensInfo', args: [d.token] }),
+    evmPublic.readContract({ address: d.bridge, abi: bridgeAbi, functionName: 'tss' }),
   ])
+  const signer = wrapSigner({ networkClass: w.networkClass, chainId: w.chainId, bridge: d.bridge, id, to: w.toAddress as `0x${string}`, token: w.tokenAddress as `0x${string}`, amountMinusFee: w.amount - w.fee }, w.signature)
   return wrapStatus({
     signature: w.signature,
     confirmationsToFinality: w.confirmationsToFinality,
@@ -66,6 +69,8 @@ async function statusOfWrap(id: string) {
     evmBlock,
     redeemDelay: info[1],
     evmBlockSeconds: 1,
+    revoked: redeemBlockNumber === UINT256_MAX && BigInt(paramsHash) === 0n,
+    staleSignature: redeemBlockNumber === 0n && signer !== key.toLowerCase(),
   })
 }
 

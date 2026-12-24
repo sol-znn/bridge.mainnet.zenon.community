@@ -21,7 +21,7 @@ import { bridgeAbi } from '../evm/abi.ts'
 import { redeemBlock } from '../znn/api.ts'
 import { isAddress } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
-import { evmSignature, wrapStateFromRevert } from '../core/status.ts'
+import { evmSignature, wrapStateFromRevert, type WrapState } from '../core/status.ts'
 import { clock, ago } from '../core/format.ts'
 import { config, evmChain, evmTxUrl, evmAddressUrl } from '../config.ts'
 import { submitTransaction, successfulReceipt, transactionPayload } from '../evm/transactions.ts'
@@ -70,6 +70,14 @@ function addWatch() {
   watchText.value = ''
 }
 
+// What a refused redeem says about the request; any other reason is shown in the contract's own words.
+const REFUSED: Partial<Record<WrapState, string>> = {
+  done: 'Already redeemed',
+  delay: 'Not redeemable yet',
+  resign: 'The bridge contract refuses this signature',
+  unfunded: 'The bridge holds too little to pay this',
+}
+
 async function redeemWrap(i: Item) {
   const w = i.wrap!
   const net = bridge.networks.find((n) => n.chainId === w.chainId)
@@ -93,7 +101,7 @@ async function redeemWrap(i: Item) {
       const msg = (err as Error).message
       const shown = userMessage(err)
       const state = wrapStateFromRevert(msg)
-      toast(state === 'done' ? 'Already redeemed' : state === 'delay' ? 'Not redeemable yet' : shown.text, state === 'done' ? 'ok' : shown.declined ? 'dim' : 'warn')
+      toast((state && REFUSED[state]) ?? shown.text, state === 'done' ? 'ok' : shown.declined ? 'dim' : 'warn')
       return void (await refreshActivity())
     }
     guard()
@@ -161,6 +169,9 @@ const connectedNothing = computed(() => !evm.account && !syrius.address && !acti
   <section class="rise grid grid-cols-1 gap-5">
     <OperationRecovery />
     <p v-if="activity.error || activity.storageError" class="note warn" role="status">{{ activity.error || activity.storageError }}</p>
+    <p v-if="activity.unread.length" class="flex flex-wrap gap-x-2 text-warn" role="status" data-testid="activity-unread">
+      History unavailable for <Address v-for="a in activity.unread" :key="a" :value="a" :copy="false" />
+    </p>
     <div class="flex flex-wrap items-center gap-3">
       <h1 class="text-2xl font-semibold">Activity</h1>
       <button class="btn btn-ghost btn-sm" :disabled="activity.loading" aria-label="Refresh" @click="refreshActivity">
@@ -200,7 +211,7 @@ const connectedNothing = computed(() => !evm.account && !syrius.address && !acti
     <div v-else-if="!activity.loadedOnce" class="grid gap-2">
       <div v-for="n in 3" :key="n" class="skeleton h-[76px]" />
     </div>
-    <div v-else-if="!shown.length" class="panel p-10 text-center text-soft">None yet</div>
+    <div v-else-if="!shown.length" class="panel p-10 text-center text-soft">{{ activity.unread.length && filter === 'all' ? 'No other transfers' : 'None yet' }}</div>
 
     <TransitionGroup v-else name="row" tag="div" class="grid gap-2">
       <article v-for="i in shown" :key="i.key" class="row panel" data-testid="activity-row" :data-kind="i.kind" :data-state="i.status.state" :data-key="i.key" :data-source-tx="i.sourceTx.replace(/^0x/, '')">
@@ -224,7 +235,7 @@ const connectedNothing = computed(() => !evm.account && !syrius.address && !acti
           </div>
         </div>
 
-        <div class="flex items-center gap-3 md:justify-end">
+        <div class="flex flex-wrap items-center gap-3 md:justify-end">
           <span v-if="left(i) > 0 && !bridgeDown()" class="mono text-sm text-soft" title="Estimated time left">{{ clock(left(i)) }}</span>
           <StatusChip v-bind="shownStatus(i)" />
           <Address v-if="sourceUrl(i)" :value="i.sourceTx" :href="sourceUrl(i)" :head="4" :tail="4" :copy="false" class="hidden text-xs text-dim md:inline-flex" />
@@ -233,6 +244,7 @@ const connectedNothing = computed(() => !evm.account && !syrius.address && !acti
             {{ i.status.state === 'finish' ? 'Finish' : 'Redeem' }}
           </button>
         </div>
+        <p v-if="i.status.note" class="reason text-sm text-soft" data-testid="activity-note">{{ i.status.note }}</p>
       </article>
     </TransitionGroup>
   </section>
@@ -264,6 +276,10 @@ const connectedNothing = computed(() => !evm.account && !syrius.address && !acti
 .row:hover {
   border-color: var(--line-strong);
   transform: translateY(-1px);
+}
+/* Why a row waits, under the whole of it. */
+.reason {
+  grid-column: 1 / -1;
 }
 @media (min-width: 700px) {
   .row {

@@ -1,11 +1,9 @@
 // The two messages the orchestrators sign, byte for byte as go-zenon builds
 // and checks them (vm/embedded/implementation/bridge.go,
-// GetWrapTokenRequestMessage and GetUnwrapTokenRequestMessage), and as the
-// HyperCore EVM bridge rebuilds the wrap one in `redeem`:
+// GetWrapTokenRequestMessage and GetUnwrapTokenRequestMessage). The page reads
+// the wrap one too, to tell whose signature a request carries, so that one is
+// in src/core/wrapSignature.ts. The other:
 //
-//   wrap:   keccak(abi.encode(uint256 class, uint256 chainId, address bridge,
-//                             uint256 id, address to, address token,
-//                             uint256 amount - fee))
 //   unwrap: keccak(abi.encode(uint256 class, uint256 chainId, uint256 txHash,
 //                             uint256 logIndex, uint256 toAddress(20 bytes),
 //                             address token, uint256 amount))
@@ -18,21 +16,7 @@ import { encodeAbiParameters, keccak256, hashMessage, type Hex } from 'viem'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { parseAddress, toHex, fromHex } from '../../src/znn/primitives.ts'
 
-export function wrapMessage(o: {
-  networkClass: number
-  chainId: number
-  bridge: `0x${string}`
-  id: string
-  to: `0x${string}`
-  token: `0x${string}`
-  amountMinusFee: bigint
-}): Hex {
-  const packed = encodeAbiParameters(
-    [{ type: 'uint256' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }],
-    [BigInt(o.networkClass), BigInt(o.chainId), o.bridge, BigInt('0x' + o.id.replace(/^0x/, '')), o.to, o.token, o.amountMinusFee],
-  )
-  return hashMessage({ raw: keccak256(packed) })
-}
+export { wrapMessage } from '../../src/core/wrapSignature.ts'
 
 export function unwrapMessage(o: {
   networkClass: number

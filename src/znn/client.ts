@@ -20,6 +20,13 @@ export class RpcError extends Error {
   get isNotFound(): boolean {
     return this.code === -32000 && /^data non existent(?:$|[.:])/i.test(this.message)
   }
+  /**
+   * go-zenon's answer to any question about a recipient who has one unwrap from
+   * a network the bridge no longer lists. It stays the same however often it is asked.
+   */
+  get isUnknownNetwork(): boolean {
+    return this.code === -32000 && /^unknown network(?:$|[.:])/i.test(this.message)
+  }
 }
 
 export interface Momentum {

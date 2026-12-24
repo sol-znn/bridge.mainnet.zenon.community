@@ -96,8 +96,10 @@ The router's status is not a receipt on the receiving chain.
 ## Limits
 
 Address history reads at most 100 pages of 100 entries. A count that changes
-while reading gives an error, not a partial list. Checking a send by its hash
-does not depend on that history. Unresolved sends are always kept; only old
+while reading gives an error, not a partial list. An address the node refuses
+to read is named above the list, which then lacks its transfers, except those
+sent from this browser. Checking a send by its hash does not depend on that
+history. Unresolved sends are always kept; only old
 resolved ones are trimmed. Activity rows saved before the Zenon chain was
 recorded are taken to be on the build's chain; check their real chain before
 using them elsewhere. A change of chain or account drops cached reads, and a

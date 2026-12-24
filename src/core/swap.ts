@@ -416,6 +416,27 @@ export function swapEstimate(from: SwapAsset, to: SwapAsset, sourceBlockSeconds:
 }
 
 /**
+ * What a token is worth in dollars by the pools it trades in: KyberSwap's own
+ * figure for what a hundredth of the chain's coin buys. The bridge's tokens
+ * trade in a pool or two, and price lists follow those badly. On 2026-12-23
+ * LI.FI's had wQSR at three times what it sold for, and Across valued it the
+ * same.
+ */
+export async function fetchPoolPrice(c: SwapConfig, a: SwapAsset, fetcher: typeof fetch = fetch): Promise<number | null> {
+  fetcher = routerFetch(fetcher)
+  try {
+    const coin = { chainId: a.chainId, address: NATIVE, symbol: '', decimals: 18 }
+    const res = await fetcher(kyberRouteUrl(c, { from: coin, to: a, amount: 10n ** 16n, fromAddress: '', toAddress: '' }), { headers: { Accept: 'application/json', 'x-client-id': 'zenon-bridge' } })
+    if (!res.ok) return null
+    const s = (await json(res))?.data?.routeSummary as { amountOut?: unknown; amountOutUsd?: unknown } | null | undefined
+    const p = Number(s?.amountOutUsd) / usdValue(big(s?.amountOut) ?? 0n, a.decimals, 1)
+    return Number.isFinite(p) && p > 0 ? p : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * A token's price in dollars, from LI.FI's token list (100 lookups a minute
  * unkeyed). An estimate for display: nothing is priced or sent by it.
  */
@@ -434,4 +455,17 @@ export async function fetchPrice(c: SwapConfig, a: SwapAsset, fetcher: typeof fe
 /** Dollars for an amount in base units. Floats are fine here: it is an estimate on screen. */
 export function usdValue(amount: bigint, decimals: number, price: number): number {
   return (Number(amount) / 10 ** decimals) * price
+}
+
+/**
+ * From this share of the value on, the form says what a swap costs. Under it
+ * are pool fees and rounding: 0.1% to 0.9% on small swaps (2026-12-23).
+ */
+export const LOSS_SHOWN = 0.01
+/** From here on it warns. That day 1 ETH into wZNN cost 5%, and 5 ETH 21%. */
+export const LOSS_WARNED = 0.05
+
+/** The share of its dollar value a swap costs, null where a side has no price. */
+export function valueLost(sent: number | null, received: number | null): number | null {
+  return sent && received ? 1 - received / sent : null
 }

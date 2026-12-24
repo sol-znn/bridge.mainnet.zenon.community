@@ -278,7 +278,62 @@ try {
       report.checks.push({name:'responsive layout with disconnected wallets',theme,width,route:route||'bridge'})
     }
   }
-  await page.evaluate(() => localStorage.clear())
+  await page.setViewport({ width: 320, height: 900 }); await clean(); await page.evaluate(() => window.__fixture.addBnbRoute(0n))
+  const toBnb = async () => { await page.click('[data-testid="bridge-to"]'); await page.waitForSelector('[data-testid="bridge-option"]::-p-text(BNB Chain)').then((option) => option.click()); await page.waitForFunction(() => !document.querySelector('[role="dialog"]')) }
+  assert.equal((await action()).label, 'Enter an amount'); await toBnb()
+  // Said before an amount is asked for, and not to be opted out of.
+  assert.deepEqual(await action(), { disabled: true, label: 'Bridge holds no wZNN' })
+  await page.evaluate(() => { location.hash = '#/stats' }); await page.waitForSelector('[data-testid="route-out"]')
+  assert.deepEqual(await page.$$eval('[data-testid="route-out"]', (chips) => chips.map((e) => [e.title, e.closest('td').textContent.includes('Bridge holds no wZNN')])),
+    [['Zenon to Ethereum: open', false], ['Zenon to BNB Chain: closed', true]])
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+  await clean(); await page.evaluate(() => window.__fixture.addBnbRoute(150000000n)); await toBnb(); await amount('2')
+  assert.deepEqual(await action(), { disabled: true, label: 'Bridge holds only 1.5 wZNN' })
+  await amount('1.5'); await page.waitForFunction(() => !document.querySelector('[data-testid="bridge-action"]').disabled)
+  await page.evaluate(() => window.__fixture.holdWalletQueue()); await page.waitForFunction(() => !!window.__fixture.releaseConnect)
+  await page.click('[data-testid="bridge-action"]'); await page.waitForFunction(() => window.__fixture.operations.entries.length === 1)
+  // Still enough for a smaller wrap, no longer for this one.
+  await page.evaluate(() => { window.__fixture.bridge.routes[1].reserve = 120000000n; window.__fixture.releaseConnect() })
+  await page.waitForFunction(() => window.__fixture.toasts.some((t) => t.tone === 'danger'))
+  assert.equal(await page.evaluate(() => window.__fixture.sent.length), 0); check('a wrap the far bridge cannot pay out is refused, before the form is filled and up to the wallet prompt')
+  await clean(); const { signTss, wrapMessage, tssPublicKey, evmAddressOfPublicKey } = await server.ssrLoadModule('/e2e/lib/messages.ts')
+  const keyNow = new Uint8Array(32).fill(1), keyBefore = new Uint8Array(32).fill(2), token = '0x' + '12'.repeat(20), bridgeAddress = await page.evaluate(() => window.__fixture.bridge.networks[0].contractAddress)
+  const request = (n, key) => { const id = String(n).repeat(64); return { id, networkClass: 2, chainId: 1, toAddress: token, tokenStandard: 'zts1znnxxxxxxxxxxxxx9z4ulx', tokenAddress: token, amount: '100000000', fee: '3000000', confirmationsToFinality: 0, creationMomentumHeight: 90000 + n,
+    signature: signTss(wrapMessage({ networkClass: 2, chainId: 1, bridge: bridgeAddress, id, to: token, token, amountMinusFee: 97000000n }), key) } }
+  await page.evaluate((wraps, tss) => {
+    const f = window.__fixture
+    Object.assign(f.knobs, { tss, refuseHistory: true, wraps: wraps.map((w) => ({ ...w, amount: BigInt(w.amount), fee: BigInt(w.fee) })) })
+    f.knobs.redeems = { ['3'.repeat(64)]: [5n, '0x' + '11'.repeat(32)], ['4'.repeat(64)]: [(1n << 256n) - 1n, '0x' + '00'.repeat(32)] }
+    location.hash = '#/activity'
+  }, [request(1, keyNow), request(2, keyBefore), request(3, keyBefore), request(4, keyNow)], evmAddressOfPublicKey(tssPublicKey(keyNow)))
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="activity-row"]').length === 4)
+  const rows = () => page.$$eval('[data-testid="activity-row"]', (all) => Object.fromEntries(all.map((e) => [e.dataset.sourceTx[0], [e.dataset.state, e.querySelector('[data-testid="activity-action"]')?.textContent.trim() ?? '', !!e.querySelector('[data-testid="activity-note"]')]])))
+  assert.deepEqual(await rows(), { 1: ['redeem', 'Redeem', false], 2: ['resign', '', true], 3: ['finish', 'Finish', false], 4: ['revoked', '', false] })
+  assert.match(await page.$eval('main', (e) => e.textContent), /Needs you\s*2/)
+  assert.match(await page.$eval('[data-testid="activity-unread"]', (e) => e.textContent), /History unavailable for\s+z1qq6e…lt5d/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+  check('a request signed by an earlier key asks nothing of the user, a begun one can be finished, and one unreadable address hides neither')
+  await page.evaluate(() => { const [route] = window.__fixture.bridge.routes; route.reserve = 1n }); await page.click('button[aria-label="Refresh"]')
+  await page.waitForSelector('[data-state="unfunded"]')
+  assert.deepEqual(await rows(), { 1: ['redeem', 'Redeem', true], 2: ['resign', '', true], 3: ['unfunded', '', true], 4: ['revoked', '', false] })
+  check('a bridge that is short holds back the redeem that pays and says so on the one before it')
+  await clean(); await page.evaluate(() => {
+    const f = window.__fixture; f.liveApi = f.api.value; f.api.value = null; f.node.chainId = 0; location.hash = '#/liquidity'
+  })
+  await page.waitForSelector('input[aria-label="LP amount"]')
+  const program = () => page.$eval('main', (e) => [e.textContent.includes('Program unavailable'), e.textContent.includes('Rewards per epoch')])
+  assert.deepEqual(await program(), [false, false])
+  // The answer to a question asked before the chain was known is dropped; no momentum arrives to ask again.
+  await page.evaluate(() => { const f = window.__fixture; f.api.value = f.liveApi; f.node.chainId = 1 })
+  await page.waitForFunction(() => document.querySelector('main').textContent.includes('Rewards per epoch'), { timeout: 3000 })
+  assert.deepEqual(await program(), [false, true]); check('the liquidity program loads when the node names its chain, without a false notice before')
+  const hurried = await page.evaluateOnNewDocument(() => { const wait = window.setTimeout; window.setTimeout = (run, ms, ...rest) => wait(run, ms === 20000 ? 200 : ms, ...rest) })
+  await clean(); await page.evaluate(() => { const f = window.__fixture; f.api.value = null; f.node.chainId = 0; location.hash = '#/liquidity' })
+  await page.waitForFunction(() => document.querySelector('main').textContent.includes('Program unavailable'))
+  // Every failed attempt to reconnect starts the reads again; the notice stays through them.
+  await page.evaluate(() => { window.__fixture.node.epoch++ }); assert.deepEqual(await program(), [true, false])
+  await page.removeScriptToEvaluateOnNewDocument(hurried.identifier); check('the wait for a node that never answers ends in a notice')
+  await page.setViewport({ width: 1440, height: 900 }); await page.evaluate(() => localStorage.clear())
   await page.goto('http://127.0.0.1:5195/tests/browser/harness.html?swap=1')
   await page.waitForSelector('[data-testid="mode-swap"]')
   await page.click('[data-testid="mode-swap"]')
@@ -307,6 +362,23 @@ try {
   assert.equal(durableSwap.payload, swapRecord.payload)
   assert.equal(durableSwap.hash, swapRecord.hash)
   check('swap late wallet response preserves the original account, value, payload and hash')
+  await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForSelector('[data-testid="mode-swap"]')
+  await page.evaluate(() => window.__fixture.addBnbRoute(0n)); await toBnb(); await amount('10')
+  await page.waitForSelector('[data-testid="bridge-from-usd"]')
+  assert.equal(await page.$eval('[data-testid="bridge-from-usd"]', (e) => e.textContent), '$10.00'); check('ZNN is worth the same whichever chain it goes to')
+  // 0.1 ETH at $1 buys one wZNN here, whatever the list says a wZNN is worth.
+  const cost = async (poolUsd) => {
+    await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForSelector('[data-testid="mode-swap"]')
+    await page.evaluate((usd) => { window.__fixture.knobs.poolUsd = usd }, poolUsd)
+    await page.click('[data-testid="mode-swap"]'); await amount('0.1')
+    await page.waitForFunction((settled) => document.querySelector('[data-testid="swap-via"]').textContent.includes('KyberSwap') && !!document.querySelector('[data-testid="bridge-to-usd"]') === settled, {}, Number(poolUsd) > 0)
+    return page.evaluate(() => ['bridge-from-usd', 'bridge-to-usd', 'swap-lost', 'swap-cost'].map((id) => document.querySelector(`[data-testid="${id}"]`)?.textContent.trim() ?? ''))
+  }
+  assert.deepEqual(await cost('0.0995'), ['$0.1', '$0.0995', '', ''])
+  assert.deepEqual(await cost('0.097'), ['$0.1', '$0.097', '−3.0%', ''])
+  assert.deepEqual(await cost('0.079'), ['$0.1', '$0.079', '−21%', 'This swap costs 21% of its value.'])
+  assert.deepEqual(await cost('0'), ['$0.1', '', '', ''])
+  check('a swap says what it costs by what the pools say a token is worth, warns when that is more than fees, and claims nothing without a price')
   assert.deepEqual(report.errors, []); console.log(`${report.checks.length} browser checks passed with ${report.browserVersion}`)
 } catch (error) { report.errors.push(error.stack || String(error)); process.exitCode = 1 }
 finally {

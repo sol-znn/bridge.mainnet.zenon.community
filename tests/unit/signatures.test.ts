@@ -1,12 +1,14 @@
 // The wrap message and signature handling, checked against a request the
 // mainnet orchestrators signed: the recovered signer must be the bridge's TSS
-// key. This proves the message layout (shared with the e2e orchestrator) and
-// the v adjustment the EVM redeem needs.
+// key. This proves the message layout (shared with the e2e orchestrator), the
+// v adjustment the EVM redeem needs, and the page's own way of telling which
+// key signed a request.
 import { describe, expect, it } from 'vitest'
 import { recoverAddress } from 'viem'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { wrapMessage, unwrapMessage, signTss, evmAddressOfPublicKey, tssPublicKey } from '../../e2e/lib/messages.ts'
 import { evmSignature } from '../../src/core/status.ts'
+import { keyAddress, wrapSigner } from '../../src/core/wrapSignature.ts'
 
 // embedded.bridge.getAllWrapTokenRequests, 2026-10-12.
 const SIGNED = {
@@ -46,6 +48,38 @@ describe('wrap signature from mainnet', () => {
 
   it('refuses a signature of the wrong length', () => {
     expect(() => evmSignature(Buffer.alloc(64).toString('base64'))).toThrow()
+  })
+})
+
+describe('who signed a wrap', () => {
+  const wrap = { networkClass: 2, chainId: 1, bridge: ETH_BRIDGE, id: SIGNED.id, to: SIGNED.toAddress, token: SIGNED.tokenAddress, amountMinusFee: SIGNED.amount - SIGNED.fee }
+  const N = secp256k1.Point.CURVE().n
+
+  it('names the TSS key for the mainnet signature, and for no request but the one it signed', () => {
+    const tss = evmAddressOfPublicKey(TSS_PUBKEY)
+    expect(keyAddress(TSS_PUBKEY)).toBe(tss); expect(keyAddress('')).toBe('')
+    expect(wrapSigner(wrap, SIGNED.signature)).toBe(tss)
+    for (const other of [{ chainId: 56 }, { networkClass: 1 }, { id: '00'.repeat(32) }, { to: ETH_BRIDGE }, { token: ETH_BRIDGE }, { bridge: SIGNED.tokenAddress }, { amountMinusFee: 1n }]) {
+      expect(wrapSigner({ ...wrap, ...other }, SIGNED.signature)).not.toBe(tss)
+    }
+  })
+
+  it('names another key when the bridge has changed its own', () => {
+    const [before, after] = [secp256k1.utils.randomSecretKey(), secp256k1.utils.randomSecretKey()]
+    expect(wrapSigner(wrap, signTss(wrapMessage(wrap), before))).toBe(evmAddressOfPublicKey(tssPublicKey(before)))
+    expect(wrapSigner(wrap, signTss(wrapMessage(wrap), after))).toBe(evmAddressOfPublicKey(tssPublicKey(after)))
+  })
+
+  it('names nobody for what the contract would refuse as a signature', () => {
+    const raw = Buffer.from(SIGNED.signature, 'base64')
+    // The same signature on the other half of the curve, which OpenZeppelin's ECDSA rejects.
+    const high = Buffer.from(raw)
+    Buffer.from((N - BigInt('0x' + raw.subarray(32, 64).toString('hex'))).toString(16).padStart(64, '0'), 'hex').copy(high, 32)
+    high[64] ^= 1
+    const strangeV = Buffer.from(raw); strangeV[64] = 29
+    for (const bad of [high.toString('base64'), strangeV.toString('base64'), Buffer.alloc(65).toString('base64'), raw.subarray(0, 64).toString('base64'), 'signed', '']) {
+      expect(wrapSigner(wrap, bad)).toBe('')
+    }
   })
 })
 
