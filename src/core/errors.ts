@@ -6,6 +6,16 @@ export class NotSubmittedError extends Error {
   }
 }
 
+/** A wallet left a read without an answer. */
+export class WalletSilentError extends Error {
+  /** EIP-1193 "disconnected", which viem does not try again: three more waits would be no better. */
+  readonly code = 4900
+  constructor() {
+    super('The wallet did not answer')
+    this.name = 'WalletSilentError'
+  }
+}
+
 // What a failure is called on screen: a few plain words, never a library's
 // dump. viem wraps a wallet's answer in layers and prints the request, the
 // arguments and its own version; a toast shows only what the user can act on.
@@ -59,6 +69,7 @@ export function userMessage(err: unknown): UserMessage {
   if (has(-32002) || /already pending/i.test(all)) return say('Open your wallet to continue')
   if (has(4902) || /unrecognized chain|chain .*not (been )?added/i.test(all)) return say('Add this network in your wallet')
   if (has(4100)) return say('Reconnect your wallet')
+  if (chain.some((l) => l.name === 'WalletSilentError')) return say("Your wallet doesn't answer. Unlock it and try again.")
   if (has(4900) || has(4901)) return say('Wallet is disconnected')
   if (/insufficient funds|exceeds the balance of the account/i.test(all)) return say('Not enough funds for gas')
   if (/nonce too low|replacement transaction underpriced|already known/i.test(all)) return say('A transaction is already pending')

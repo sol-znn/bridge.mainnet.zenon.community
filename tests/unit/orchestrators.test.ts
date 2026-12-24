@@ -62,6 +62,29 @@ describe('assessHealth', () => {
   it('says idle when nothing is waiting and nothing was signed lately', () => {
     expect(assessHealth({ ...base, blocks: [sign('z1a', now - 10 * DAY)] }).state).toBe('idle')
   })
+  it('says stalled for an unwrap Zenon never got, though no wrap waits', () => {
+    // Sent 16 hours after the orchestrators' last signature, as in August 2026.
+    const last = Date.parse('2026-08-30T23:35:00Z') / 1000, at = last + 16 * 3600, blocks = [sign('z1a', last)]
+    const unregistered = [{ chainId: 1, hash: '0x' + 'ab'.repeat(32), logIndex: 7, amount: '100000000000', symbol: 'wZNN', decimals: 8, at }]
+    const after = (hours: number, u = unregistered) => assessHealth({ ...base, now: at + hours * 3600, blocks, unregistered: u })
+    expect(after(0.5).state).toBe('online'); expect(after(2).state).toBe('delayed'); expect(after(7).state).toBe('down')
+    expect(after(7).arrivals).toMatchObject([{ symbol: 'wZNN', ageSeconds: 7 * 3600 }]); expect(after(7).message).toContain('7 hours')
+    // Without the EVM side the same evening read as online.
+    expect(after(7, []).state).toBe('online')
+  })
+  it('calls one late unwrap delayed, not a stall, while others are being signed', () => {
+    // As with every unwrap of 2023 to 2025 that took over six hours.
+    const unregistered = [{ chainId: 1, hash: '0x' + 'ab'.repeat(32), logIndex: 7, amount: '1', symbol: 'wZNN', decimals: 8, at: now - 30 * 3600 }]
+    const after = (hours: number) => assessHealth({ ...base, blocks: [sign('z1a', now - hours * 3600)], unregistered }).state
+    expect(after(1)).toBe('delayed'); expect(after(5.9)).toBe('delayed'); expect(after(6.1)).toBe('down'); expect(after(40)).toBe('down')
+    // An unsigned wrap that old still stalls it, as before.
+    expect(assessHealth({ ...base, blocks: [sign('z1a', now - 60)], unsigned: [waiting(7 * 3600)] }).state).toBe('down')
+  })
+  it('takes the oldest wait of both directions', () => {
+    const u = { chainId: 1, hash: '0x1', logIndex: 0, amount: '1', symbol: 'wZNN', decimals: 8, at: now - 2 * DAY }
+    expect(assessHealth({ ...base, unsigned: [waiting(3 * DAY)], unregistered: [u] }).oldestWaitSeconds).toBe(3 * DAY)
+    expect(assessHealth({ ...base, unsigned: [waiting(DAY)], unregistered: [u] }).oldestWaitSeconds).toBe(2 * DAY)
+  })
   it('says unknown with no data at all', () => {
     expect(assessHealth(base).state).toBe('unknown')
   })

@@ -109,14 +109,14 @@ Object.assign(syrius, {present:true,address:zAddress,chainId:1,nodeUrl:'wss://of
 Object.assign(evm,{account:eAddress,chainId:1,selected:markRaw({info:{uuid:'audit',name:'Offline audit wallet',rdns:'audit.invalid',icon:''},provider})})
 const pair = { tokenStandard:zts,tokenAddress:eAddress,bridgeable:true,redeemable:true,owned:true,minAmount:100000000n,feePercentage:300,redeemDelay:90,metadata:'' }
 Object.assign(bridge,{
-  loaded:true, info:{halted:false,allowKeyGen:false,metadata:'{}'}, meta:{},
+  loaded:true, checking:false, info:{halted:false,allowKeyGen:false,metadata:'{}'}, meta:{},
   orch:{estimatedMomentumTime:10,confirmationsToFinality:90,keyGenThreshold:3},
   networks:[{networkClass:2,chainId:1,name:'Ethereum',contractAddress:eContract,tokenPairs:[pair]}],
   routes:[{key:'1:ZNN',chainId:1,networkClass:2,networkName:'Ethereum',contract:eContract,pair,zts:token,
     evm:{name:'Wrapped Zenon',symbol:'wZNN',decimals:8},evmInfo:{minAmount:100000000n,redeemDelay:90n,bridgeable:true,redeemable:true,owned:true},canWrap:true,canUnwrap:true}],
   context:nodeContext(), readAt:Date.now(), healthAt:Date.now(),
   evmNetworks:{1:{blockTime:12,confirmations:90,halted:false,tssMatches:true,height:256n,error:''}},
-  health:{state:'idle',label:'Idle',tone:'dim',message:'',waiting:[],oldestWaitSeconds:0,lastAction:null,orchestrators:[],scannedSince:null},
+  health:{state:'idle',label:'Idle',tone:'dim',message:'',waiting:[],arrivals:[],oldestWaitSeconds:0,lastAction:null,orchestrators:[],scannedSince:null},
 })
 api.value = {
   balances:async()=>{if(knobs.failBalances)throw new Error('balance fixture failure');return {[zts]:1000_00000000n}},

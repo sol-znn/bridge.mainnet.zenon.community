@@ -25,7 +25,9 @@ themselves.
 | `core.test.ts` | Fees (against a real mainnet wrap), formatting, wrap and unwrap status, revert reasons, affiliate metadata, the plasma bot call, big-integer JSON |
 | `swap.test.ts` | Each router's request and the reading of its answer (shapes recorded 2026-10-13); a quote naming any contract but that router's, or another amount, is refused and not shopped elsewhere; KyberSwap on one chain, Across on two, LI.FI as the fallback; router availability; transfer status, time, prices |
 | `errors.test.ts` | Thrown errors as shown: viem's wallet rejection text becomes "Declined in wallet", wallet states name the remedy, a revert shows the contract's reason, anything else is one line of 80 characters |
-| `orchestrators.test.ts` | The health verdict: halted, key generation, stalled (mainnet as read on 2026-10-12), delayed, online, idle |
+| `orchestrators.test.ts` | The health verdict: halted, key generation, stalled (mainnet as read on 2026-10-12, and an unwrap Zenon never got), delayed, online, idle |
+| `momentums.test.ts` | Momentum times read, interpolated and bounded; a waiting request's age in real days where the contract's target says fewer |
+| `bridge-status.test.ts` | Ages, countdowns and block times as the chains run; a refresh that keeps the last read until it arrives, fails or outlives its bound; a first read that shows as checking; unwraps the EVM side logged and Zenon lacks, and an RPC that can't say |
 | `validation.test.ts` | RPC schema bounds, exact identities and malformed/oversized values |
 | `rpc.test.ts` | HTTP/WebSocket lifecycle, paired responses, deadlines and disposal |
 | `safety.test.ts` | Context ownership, hard configuration guards, health override and economic rechecks |
@@ -33,6 +35,9 @@ themselves.
 | `publication-error.test.ts` | Wrapped wallet refusals and ambiguous/errors-with-hashes remain distinct |
 | `hashless-recovery.test.ts` | Explicit delayed review, repeated-intent refusal and persistent unknown evidence |
 | `reconcile.test.ts` | Original Zenon signature/fields and canonical EVM transaction/receipt evidence |
+| `replaced-sends.test.ts` | A sped-up, cancelled or dropped EVM send: held while it can land, settled only by the transaction that used its nonce, and the reviewed dismissal when none can be named; one the wallet changed, also when it was then sped up, closed only on the user's word; a review that waits for the network holds up no other send; which dismissed sends may be made again |
+| `evm-client.test.ts` | Reads go through the wallet only on its own chain, and the page's own end when it never answers |
+| `activity-rows.test.ts` | An unwrap's row follows the transaction that replaced it and ends when the send reverted, was cancelled or was changed in the wallet; a history that changed while it was read asks for a refresh |
 | `lab-orchestrator.test.ts` | Exact original retries, shutdown ownership and canonical log identity |
 | `lab-publication.test.ts` | Receive source ownership and confirmed acknowledgement depth |
 | `lab-journal.test.ts` | Archived definite pre-publication rejections; transport/internal/unknown failures stay pending |
@@ -45,7 +50,7 @@ themselves.
 | `notices.test.ts` | Exact dependency/font attribution bytes, deterministic manifests, substitution/link/path refusal and preservation of existing output |
 | `wallet-adapters.test.ts` | Serialized Syrius prompts, explicit cooldown-only retries, original response ownership, legacy timeout/rejection and event disposal |
 | `evm-wallet.test.ts` | EIP-6963 discovery, chain/account changes, late initial replies, network switching and silent reconnect ownership |
-| `evm-transactions.test.ts` | Original EVM submission/receipt orchestration, reader/hash/reorg/revert failures and retained uncertain outcomes |
+| `evm-transactions.test.ts` | Original EVM submission/receipt orchestration, reader/hash/reorg/revert failures, replaced transactions and retained uncertain outcomes |
 | `zenon-session.test.ts` | Selected-node probes, wallet-node consent and restoration, late sessions, original publications and unbiased momentum timing samples |
 | `frontier-cli.test.ts` | Actual CLI exit/report behavior with fixture-only transport: cold startup, original-frontier progress, stalled/divergent nodes and malformed identities |
 

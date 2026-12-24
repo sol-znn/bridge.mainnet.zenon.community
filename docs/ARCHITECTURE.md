@@ -27,7 +27,14 @@ Routes use network class, EVM chain, bridge contract, Zenon token standard and E
 | Network/token metadata | Two network tasks and two token tasks per network |
 | Redeem state | Current reader chain, exact ID, fresh EVM head; unread state is unavailable |
 | Health observation | At most 100 unsigned requests and 300 recent bridge blocks; sample bounds visible |
+| Unregistered unwraps | `Unwrapped` logs past finality, 9,900 blocks per read and at most five reads back; the 100 oldest looked up on Zenon; how far back shown per chain |
+| Momentum times | Each height once per node, at most 100 for one list, spread over it; the rest lie between two that were read |
+| Chain pace | Zenon over the last 30 momentums, an EVM chain over the last 1,000 blocks; the contract's figure when that can't be read |
 | Pool/stake data | Captured account/provider/node/program identity; fresh read before signing |
+
+A request names the height it was made at, not the time. Its age comes from that momentum's own timestamp, and countdowns from the measured pace. The contracts' figures (10 seconds per momentum, 3 seconds per BNB Chain block) are targets from when they were set: on 2026-12-22 the first made a 109 day wait read as 89, the second a 2 minute finality as 13.
+
+A refresh on the same node keeps the last read in force until the new one arrives, fails or that read's 180 seconds are over; a failed one closes transfers at once. Once a node is picked, its first read shows as "Checking" for at most twenty seconds, reconnects included, and then as what is missing. This only changes what the page shows: a transfer needs both reads either way.
 
 Changing nodes, chains, accounts or providers invalidates current action readiness. An old response cannot populate a new scope. Failed history reads retain dated rows with an explicit error. Known unresolved operations are reconciled independently of address-history availability. Amounts use integer arithmetic; ambiguous comma separators and excess precision are refused.
 
@@ -118,14 +125,34 @@ is derived from the chain:
   "seen signing".
 - `getAllUnsignedWrapTokenRequests` lists wraps without a signature. One past
   finality for six hours means the ceremony is not happening.
+- The EVM bridges log every `Unwrapped`. One past its confirmations that
+  `getUnwrapTokenRequestByHashAndLog` does not find waits for the same
+  orchestrators, and nothing on Zenon shows it. After the last signature of
+  2026-08-30 unwraps went in while every other sign still said online. Logs
+  the orchestrators skip (no user address to pay, or a token Zenon does not
+  redeem) do not count.
 
-The verdict, in order: halted, key generation, stalled (6 h), delayed (1 h),
-online (a signature in the last 24 h), idle. Halted, key generation and
-stalled show the red banner on every page but Status, in the same words the
-action button uses: "Bridge is halted", "New key in progress", "Bridge is
-stalled". The form carries no second note. The Advanced "Send anyway" switch
-overrides only a health warning; halted contracts and configuration/identity
-guards still block writes. Thresholds are in `src/core/orchestrators.ts`.
+The last of these is only as good as the EVM RPC. The default ones keep logs for
+10,000 blocks, about 33 hours on Ethereum and 75 minutes on BNB Chain; a
+connected wallet's RPC may reach five times that. Status says how far back each
+chain was read, or "not checked" when the RPC refused, which leaves the verdict
+to the other signs. An unwrap found once stays in view until the node in use
+has it, for as long as the page is open, also while its chain can't be read.
+
+Orchestrators normally take about 20 minutes (the median of 71 unwraps from
+2023 to 2026; nine in ten within 45). Six of those took over six hours, and
+each time other requests were being signed meanwhile. So an unwrap that is late
+by itself reads as delayed, and as a stall only when nothing was signed for six
+hours since it came.
+
+The verdict, in order: halted, key generation, stalled (a wrap waiting 6 h, or
+an unwrap with nothing signed for 6 h since), delayed (either waiting 1 h),
+online (a signature in the last 24 h), idle. Halted, key generation and stalled
+show the red banner on every page but Status, in the same words the action
+button uses: "Bridge is halted", "New key in progress", "Bridge is stalled".
+The form carries no second note. The Advanced "Send anyway" switch overrides
+only a health warning; halted contracts and configuration/identity guards still
+block writes. Thresholds are in `src/core/orchestrators.ts`.
 
 ## Writes
 
@@ -153,15 +180,30 @@ same publication Web Lock excludes review while another tab still owns a request
 Review preserves the unresolved record and permits a different request; it does
 not assert nonpublication or resolve the original operation. The same encoded
 request stays blocked, as does the same recorded swap economic intent under a
-refreshed quote or different router. A later original hash restores the account
-pause until its exact evidence is reconciled. Known hashes and mismatches cannot
-use this path. Time passing alone never changes readiness.
+refreshed quote or different router. The exceptions are calls that move nothing
+the second time: the EVM redeem, whose request the contract pays once, and
+Zenon calls without an amount. A later original hash restores the account
+pause until its exact evidence is reconciled. A send whose hash is known can be
+reviewed the same way only after ten minutes, once its network no longer has it
+and its nonce is used or was never seen. A send mined under its own hash with
+other details than were asked for is closed by the same kind of review, without
+the wait, and so is one whose nonce went to a call that is neither the same nor a
+cancel. A review asks the network outside the Web Lock and takes the lock again
+to record the result, against what every tab knows by then: a wallet that never
+answers must not hold up every send. What the page reads through a wallet by
+itself ends after ten seconds without an answer; a send the user is making waits
+for its wallet. Mismatches cannot be reviewed. Time passing alone never changes
+readiness.
 
 The chosen source chain, account, contract, amount, recipient, referral and calldata are captured before awaiting approval. Form controls stay frozen during the operation. Source and economic configuration are checked again before every wallet prompt, including a prompt delayed by the Syrius exclusive queue.
 
 `bridge.operations.v1` is saved and read back before wallet invocation. Secure-context Web Locks serialize publication across tabs. Missing lock support or unreadable storage prevents signing. An unreviewed unresolved journal record blocks a second operation for the same source/account/chain after reload or tab closure. Explicit hashless review permits only different requests as described above; it never resolves or discards the original. Other-tab records are merged without discarding original hashes.
 
-Only the original promise or the exact original hash can resolve an unknown outcome. Zenon recovery verifies chosen fields, computed hash, signature, public key/account and confirmation. EVM recovery verifies the original transaction, receipt, canonical block, reader chain and two confirmations. These reads trust the chosen RPC; they are not a light-client finality proof. A mismatch requires independent review. No replacement, nonce discovery or fuzzy history search is performed.
+Only the original promise, the exact original hash or proof that another transaction took the original's nonce can resolve an unknown outcome. Zenon recovery verifies chosen fields, computed hash, signature, public key/account and confirmation. EVM recovery verifies the original transaction, receipt, canonical block, reader chain and two confirmations. These reads trust the chosen RPC; they are not a light-client finality proof. A mismatch requires independent review. No replacement is signed and no fuzzy history search is performed.
+
+A wallet's speed-up or cancel mines another transaction on the original's nonce. The nonce is noted from the original while the network still has it. The transaction that used it is looked up by sender and nonce where the RPC can, else by bisecting the account's transaction count back from the head, and must be mined by the same account, canonical, two confirmations deep and under at least twelve seconds of chain, which on BNB Chain is about 27 blocks. The same call counts as the original's outcome under the new hash. An empty transaction, or one that another record of the journal holds, ends the original as `replaced`. Any other call may be the original as the wallet had changed it, sped up, so it is kept as `holder` for the user to look at and close. A used nonce alone, with no transaction named, never resolves anything: a lagging reader could be missing the original itself. An RPC that refuses to look a hash up has not said the network lacks it. A dismissed send and one seen again are both dated, so the later of the two holds in every tab. See [recovery](RECOVERY.md#when-the-wallet-replaced-it).
+
+A wallet can also put other details under the hash it returns: an approval's amount the user edited, or a smart account's call sent by a relayer. Mined, canonical and two confirmations deep, that request is over, but its effect is not what was asked, so the check only reports it and the user closes it after looking. The original details never became a transaction, so the identical request is allowed again. A relayer's nonce is never taken for the account's. See [recovery](RECOVERY.md#when-the-wallet-changed-it).
 
 ## Actions and completion
 

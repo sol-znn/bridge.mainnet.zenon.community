@@ -7,11 +7,11 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Address from '../components/Address.vue'
 import StatusChip from '../components/StatusChip.vue'
-import { bridge, loadBridge, loadHealth, nodeContext } from '../state/bridge.ts'
+import { bridge, loadBridge, loadHealth, momentumSeconds, nodeContext } from '../state/bridge.ts'
 import { api, node, hostOf } from '../state/zenon.ts'
 import { ACTIVE_WITHIN_S } from '../core/orchestrators.ts'
 import { ago, duration } from '../core/format.ts'
-import { config, evmAddressUrl, evmChain } from '../config.ts'
+import { config, evmAddressUrl, evmChain, evmTxUrl } from '../config.ts'
 import type { LiquidityInfo } from '../znn/api.ts'
 
 const totals = ref<{ wraps: number; unwraps: number } | null>(null)
@@ -29,7 +29,6 @@ async function loadExtras() {
   const current = () => mounted && generation === request && a === api.value && context === nodeContext()
   if (!a || !bridge.loaded) return
   loading.value = true
-  extrasReadAt.value = 0
   try {
     const zts = [...new Set(bridge.routes.map((r) => r.pair.tokenStandard))]
     const [w, u, sec, liq, feeList] = await Promise.all([
@@ -56,19 +55,25 @@ async function loadExtras() {
 onMounted(() => {
   if (bridge.loaded) void loadExtras()
 })
+// Another node's figures are not this one's. A refresh on the same node
+// replaces them when it arrives, and leaves them if it fails.
 watch(
-  () => [bridge.loaded, nodeContext()],
+  nodeContext,
   () => {
     request++
     totals.value = null; security.value = null; liquidity.value = null; fees.value = {}; extrasReadAt.value = 0; loading.value = false
-    if (bridge.loaded) void loadExtras()
   },
   { flush: 'sync' },
 )
+watch(() => bridge.readAt, (at) => { if (at) void loadExtras() })
 
+const refreshing = ref(false)
 async function refresh() {
-  await loadBridge()
-  await Promise.all([loadHealth(), loadExtras()])
+  refreshing.value = true
+  try {
+    await loadBridge()
+    await loadHealth()
+  } finally { refreshing.value = false }
 }
 
 const h = computed(() => bridge.health)
@@ -80,25 +85,44 @@ const zenonTokens = computed(() => {
   return m
 })
 const affiliate = computed(() => Object.entries(bridge.meta.affiliateProgram?.networks ?? {}))
-const momentumTime = computed(() => bridge.orch?.estimatedMomentumTime || 10)
+const momentumTarget = computed(() => bridge.orch?.estimatedMomentumTime || 10)
 // What the state means, in the fewest words that are still true. The
 // derivation samples recent blocks: it sees signing, not readiness.
 const verdict = computed(() => {
   const s = h.value?.state
+  if (!s && bridge.checking) return 'Checking.'
   if (h.value?.message) return h.value.message
   if (s === 'online') return 'Signing recently.'
   if (s === 'idle') return 'No signing lately.'
   return 'Status unknown.'
 })
+// Both directions wait for the same orchestrators, so they are one list.
+const waiting = computed(() => [
+  ...(h.value?.waiting ?? []).map((w) => ({ ...w, key: w.id, where: `to ${evmChain(w.chainId).name}`, href: config.zenonExplorerTx(w.id) })),
+  ...(h.value?.arrivals ?? []).map((u) => ({ ...u, id: u.hash, key: `${u.hash}:${u.logIndex}`, where: `from ${evmChain(u.chainId).name}`, href: evmTxUrl(u.chainId, u.hash) })),
+].sort((a, b) => b.ageSeconds - a.ageSeconds))
+// What was not read is said, or "none waiting" would claim more than it knows.
+const evmSide = computed(() => bridge.networks.map((n) => {
+  const since = bridge.unwrapsSince[n.chainId]
+  return `${n.name} ${since ? `checked for the last ${duration(now.value - since)}` : 'not checked'}`
+}).join(' · '))
 const iso = (ms: number) => new Date(ms).toISOString()
 const halted = (v: boolean | null | undefined) =>
   v ? { tone: 'danger' as const, label: 'Halted' } : v === null || v === undefined ? { tone: 'dim' as const, label: 'Unknown' } : { tone: 'ok' as const, label: 'Running' }
 const delays = (momentums: number, evmBlocks: bigint | number | undefined, blockTime: number | undefined) => {
   const blocks = evmBlocks === undefined ? undefined : Number(evmBlocks)
   return {
-    text: `${duration(momentums * momentumTime.value)} · ${blocks !== undefined && blockTime ? duration(blocks * blockTime) : '–'}`,
+    text: `${duration(momentums * momentumSeconds())} · ${blocks !== undefined && blockTime ? duration(blocks * blockTime) : '–'}`,
     title: `${momentums} momentums on Zenon · ${blocks ?? '–'} blocks on the EVM side`,
   }
+}
+// The chain's own pace, and the contract's figure where it is well off: every
+// wait the contract counts in blocks is then longer or shorter than it says.
+function blockPace(chainId: number) {
+  const n = bridge.evmNetworks[chainId]
+  if (!n) return '– blocks'
+  const stated = n.statedBlockTime ?? n.blockTime
+  return `${Number(n.blockTime.toPrecision(2))}s blocks${Math.abs(n.blockTime - stated) > stated / 5 ? `, contract says ${stated}s` : ''}`
 }
 </script>
 
@@ -106,8 +130,8 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
   <section class="rise grid grid-cols-1 gap-6">
     <div class="flex items-center gap-3">
       <h1 class="text-2xl font-semibold">Status</h1>
-      <button class="btn btn-ghost btn-sm" aria-label="Refresh" :disabled="loading || bridge.healthLoading" @click="refresh">
-        <RefreshCw :size="15" :class="{ spin: loading || bridge.healthLoading }" />
+      <button class="btn btn-ghost btn-sm" aria-label="Refresh" :disabled="refreshing || loading || bridge.healthLoading" @click="refresh">
+        <RefreshCw :size="15" :class="{ spin: refreshing || loading || bridge.healthLoading }" />
       </button>
     </div>
 
@@ -120,10 +144,11 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
           <span v-else class="skeleton h-6 w-20" />
         </div>
         <p class="mt-2 text-[15px]" :class="h?.message ? 'text-fg' : 'text-soft'">{{ verdict }}</p>
-        <p v-if="bridge.healthError || !bridge.healthAt" class="mt-2 text-sm text-warn">Health unavailable. Showing the last read.</p>
-        <p v-else class="mt-2 text-xs text-dim" :title="iso(bridge.healthAt)">
+        <p v-if="bridge.healthError || (!bridge.healthAt && !bridge.checking)" class="mt-2 text-sm text-warn">Health unavailable.{{ h ? ' Showing the last read.' : '' }}</p>
+        <p v-else-if="bridge.healthAt" class="mt-2 text-xs text-dim" :title="iso(bridge.healthAt)">
           Read {{ ago(bridge.healthAt / 1000, now) }} · 300 blocks scanned · {{ bridge.healthSampled ? 'unsigned sampled' : 'all unsigned read' }}
         </p>
+        <p v-if="bridge.healthAt && evmSide" class="mt-1 text-xs text-dim" data-testid="evm-side" title="Unwraps an EVM bridge logged that have not reached Zenon">Unwraps: {{ evmSide }}</p>
       </div>
       <div class="kpis">
         <div>
@@ -132,7 +157,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
         </div>
         <div>
           <div class="label">Waiting to sign</div>
-          <div class="kpi">{{ h ? bridge.unsignedCount : '–' }}</div>
+          <div class="kpi">{{ h ? bridge.unsignedCount + h.arrivals.length : '–' }}</div>
         </div>
         <div>
           <div class="label">Oldest wait</div>
@@ -144,13 +169,13 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
         </div>
       </div>
 
-      <div v-if="h?.waiting.length" class="border-t border-line px-4 py-3 md:px-5">
+      <div v-if="waiting.length" class="border-t border-line px-4 py-3 md:px-5" data-testid="waiting">
         <div class="label mb-2">Waiting for a signature</div>
         <div class="grid gap-1">
-          <div v-for="w in h.waiting" :key="w.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <div v-for="w in waiting" :key="w.key" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <Amount :value="BigInt(w.amount)" :decimals="w.decimals" :symbol="w.symbol" />
-            <span class="text-dim">to {{ evmChain(w.chainId).name }}</span>
-            <Address :value="w.id" :href="config.zenonExplorerTx(w.id)" :copy="false" class="text-dim" />
+            <span class="text-dim">{{ w.where }}</span>
+            <Address :value="w.id" :href="w.href" :copy="false" class="text-dim" />
             <span class="mono ml-auto text-warn">{{ duration(w.ageSeconds) }}</span>
           </div>
         </div>
@@ -193,7 +218,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
       <div class="panel p-4">
         <div class="label">Momentum</div>
         <div class="kpi mono">{{ node.height ? node.height.toLocaleString('en-US') : '–' }}</div>
-        <div class="text-sm text-dim">{{ node.rate.toFixed(1) }}s, target {{ momentumTime }}s</div>
+        <div class="text-sm text-dim">{{ node.rate.toFixed(1) }}s, target {{ momentumTarget }}s</div>
       </div>
       <div class="panel p-4" :title="extrasReadAt ? 'Read ' + iso(extrasReadAt) : undefined">
         <div class="label">Wraps</div>
@@ -232,7 +257,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
         /></a>
       </div>
       <div class="px-4 pt-1 text-sm text-dim md:px-5">
-        {{ bridge.evmNetworks[n.chainId]?.confirmations ?? '–' }} confirmations · {{ bridge.evmNetworks[n.chainId]?.blockTime ?? '–' }}s blocks
+        {{ bridge.evmNetworks[n.chainId]?.confirmations ?? '–' }} confirmations · {{ blockPace(n.chainId) }}
       </div>
       <div class="table-wrap mt-2">
         <table class="data">
@@ -312,11 +337,11 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
           <div><dt>Guardians</dt><dd class="mono">{{ security?.guardians.length ?? '–' }}</dd></div>
           <div>
             <dt>Admin delay</dt>
-            <dd class="mono" :title="security ? security.administratorDelay + ' momentums' : undefined">{{ security ? duration(security.administratorDelay * momentumTime) : '–' }}</dd>
+            <dd class="mono" :title="security ? security.administratorDelay + ' momentums' : undefined">{{ security ? duration(security.administratorDelay * momentumSeconds()) : '–' }}</dd>
           </div>
           <div>
             <dt>Soft delay</dt>
-            <dd class="mono" :title="security ? security.softDelay + ' momentums' : undefined">{{ security ? duration(security.softDelay * momentumTime) : '–' }}</dd>
+            <dd class="mono" :title="security ? security.softDelay + ' momentums' : undefined">{{ security ? duration(security.softDelay * momentumSeconds()) : '–' }}</dd>
           </div>
           <div>
             <dt>Administrator</dt>

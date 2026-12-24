@@ -7,16 +7,18 @@ import { reactive, watch } from 'vue'
 import { api, node, syrius, chainId as zenonChain, onAppSent } from './zenon.ts'
 import { config } from '../config.ts'
 import { evm, walletForReads } from './evm.ts'
-import { bridge, nodeContext, routeByEvmToken, routeByZts } from './bridge.ts'
+import { bridge, momentumSeconds, nodeContext, routeByEvmToken, routeByZts } from './bridge.ts'
+import { momentumTimes } from './momentums.ts'
 import { readClient } from '../evm/client.ts'
 import { bridgeAbi } from '../evm/abi.ts'
 import { wrapStatus, unwrapStatus, isAffiliateEntry, type Status } from '../core/status.ts'
 import type { UnwrapRequest, WrapRequest } from '../znn/api.ts'
-import { allPages, mapLimit } from '../core/paging.ts'
+import { allPages, HistoryChangedError, mapLimit } from '../core/paging.ts'
 import { isAddress, parseZts } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { parseEventLogs } from 'viem'
-import { operations } from './operations.ts'
+import { dismissed, needsLook, operationForHash, operations } from './operations.ts'
+import type { EvmOutcome } from './reconcile.ts'
 
 const KEY = 'bridge.activity.v2'
 const WATCH_KEY = 'bridge.watch'
@@ -43,6 +45,8 @@ export interface LocalUnwrap {
   logIndex?: number
   contract?: string
   terminal?: boolean
+  /** The send ended without this unwrap: it reverted, or the wallet replaced it or put something else in it. */
+  outcome?: 'reverted' | 'replaced' | 'altered'
   znn?: number
   chainId: number
   toAddress: string
@@ -86,6 +90,8 @@ export const activity = reactive({
   readAt: 0,
   context: '',
   error: '',
+  /** What the last check of each open EVM send found, by its operation id. */
+  checks: {} as Record<string, EvmOutcome>,
   storageError: localStorageProblem,
   /** Addresses the user asked to follow without connecting a wallet. */
   watched: loadWatched(),
@@ -155,6 +161,30 @@ onAppSent((hash, record) => {
   } catch { /* the wrap still shows from the sender's history */ }
 })
 
+/**
+ * An unwrap's row follows its send. A wallet that sped it up gave it another
+ * hash, which is the one the orchestrators see; one that reverted or was
+ * cancelled never reaches Zenon, and would otherwise read as signing for good.
+ */
+function followSends(): boolean {
+  let changed = false
+  for (const r of activity.local) {
+    if (r.kind !== 'unwrap' || r.outcome) continue
+    const sent = operationForHash('evm', r.chainId, r.txHash)
+    // What the wallet sent instead may still hold this unwrap, a relayed one for instance: its receipt decides that.
+    if (sent?.alteredAt) {
+      if (sent.replacedBy) { r.txHash = sent.replacedBy; delete r.logIndex; changed = true }
+    } else if (sent?.state === 'reverted' || sent?.state === 'replaced') { r.outcome = sent.state; r.terminal = true; changed = true }
+    else if (sent?.state === 'confirmed' && sent.replacedBy) { r.txHash = sent.replacedBy; delete r.logIndex; changed = true }
+  }
+  if (changed) save()
+  return changed
+}
+
+/** The user has seen that the wallet sent this instead of what the page asked for. */
+const sentInstead = (r: LocalUnwrap) => operations.entries.some((o) => o.alteredAt && o.source === 'evm' && o.chainId === r.chainId &&
+  (o.replacedBy ?? o.hash)?.toLowerCase() === r.txHash.toLowerCase())
+
 /** Addresses whose history is read: the connected ones and every recipient used here. */
 function addresses() {
   const evmAddrs = new Set<string>()
@@ -185,6 +215,7 @@ function validLocal(value: unknown): value is LocalRecord {
     return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress)
   }
   return /^0x[0-9a-f]{64}$/i.test(r.txHash) && isEvmRecipient(r.from) && isAddress(r.toAddress) && isEvmRecipient(r.tokenAddress) &&
+    (r.outcome === undefined || ['reverted', 'replaced', 'altered'].includes(r.outcome)) &&
     (r.logIndex === undefined || Number.isSafeInteger(r.logIndex) && r.logIndex >= 0 && r.logIndex < 4_000_000_000)
 }
 
@@ -195,6 +226,7 @@ const historyContext = () => JSON.stringify([nodeContext(), evm.account, evm.cha
 const redeemKey = (w: WrapRequest) => JSON.stringify([nodeContext(), w.networkClass, w.chainId, bridge.networks.find((n) => n.chainId === w.chainId)?.contractAddress.toLowerCase(), w.id])
 
 export function refreshActivity(): Promise<void> {
+  followSends()
   const a = api.value, key = historyContext()
   if (!a || !bridge.orch || !bridge.loaded) return Promise.resolve()
   if (active?.key === key) return active.promise
@@ -212,8 +244,10 @@ export function refreshActivity(): Promise<void> {
         if (!current()) return
         const { reconcileZenon, reconcileEvm } = await import('./reconcile.ts')
         if (operation.source === 'zenon' && operation.chainId === zenonChain()) await reconcileZenon(a, operation, operation.hash, current).catch(() => false)
-        else if (operation.source === 'evm') await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, operation.hash, current).catch(() => false)
+        else if (operation.source === 'evm') await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, operation.hash, current).then((outcome) => { if (current()) activity.checks[operation.id] = outcome }, () => false)
       }
+      // A row that moved to another hash is another history: read that one.
+      if (current() && followSends()) { active = null; return refreshActivity() }
       const { evmAddrs, zAddrs } = addresses()
       const local = localHere().map((r) => ({ ...r }))
       const [wrapLists, unwrapLists] = await Promise.all([
@@ -227,7 +261,7 @@ export function refreshActivity(): Promise<void> {
         if (r.kind === 'wrap' && !allWraps.some((w) => w.id === r.id)) {
           const exact = await a.wrapById(r.id)
           if (exact && exact.chainId === r.chainId && exact.toAddress.toLowerCase() === r.toAddress.toLowerCase()) allWraps.push(exact)
-        } else if (r.kind === 'unwrap') {
+        } else if (r.kind === 'unwrap' && !r.outcome) {
           let logIndex = r.logIndex
           if (logIndex === undefined) {
             const route = routeByEvmToken(r.chainId, r.tokenAddress)
@@ -237,11 +271,14 @@ export function refreshActivity(): Promise<void> {
               const reader = readClient(r.chainId, walletForReads())
               if (await reader.getChainId() !== r.chainId) throw new Error('RPC chain mismatch')
               const receipt = await reader.getTransactionReceipt({ hash: r.txHash as `0x${string}` })
-              if (receipt.transactionHash.toLowerCase() !== r.txHash.toLowerCase() || receipt.status !== 'success') continue
-              const logs = parseEventLogs({ abi: bridgeAbi, eventName: 'Unwrapped', logs: receipt.logs.filter((l) => l.address.toLowerCase() === contract.toLowerCase()) })
-              if (logs.length !== 1 || logs[0].args.token.toLowerCase() !== r.tokenAddress.toLowerCase() || logs[0].args.to.split('&')[0] !== r.toAddress) continue
-              logIndex = logs[0].logIndex
+              if (receipt.transactionHash.toLowerCase() !== r.txHash.toLowerCase()) continue
               const stored = activity.local.find((x) => x.kind === 'unwrap' && x.txHash === r.txHash && x.znn === r.znn) as LocalUnwrap | undefined
+              const logs = receipt.status === 'success' ? parseEventLogs({ abi: bridgeAbi, eventName: 'Unwrapped', logs: receipt.logs.filter((l) => l.address.toLowerCase() === contract.toLowerCase()) }) : []
+              if (logs.length !== 1 || logs[0].args.token.toLowerCase() !== r.tokenAddress.toLowerCase() || logs[0].args.to.split('&')[0] !== r.toAddress) {
+                if (current() && stored && sentInstead(r)) { stored.outcome = 'altered'; stored.terminal = true; save() }
+                continue
+              }
+              logIndex = logs[0].logIndex
               if (current() && stored) { stored.logIndex = logIndex; stored.contract = contract; save() }
             } catch { continue /* pending exact receipt: never discover a hash from history */ }
           }
@@ -251,11 +288,16 @@ export function refreshActivity(): Promise<void> {
           }
         }
       }
-      const [redeems, blocks] = await readEvmRedeems(allWraps, current)
+      // A request sent from this browser keeps the time it was sent, so its row
+      // does not move when the chain's own time takes over.
+      const sentAt = sentTimes()
+      const heights = [...allWraps.filter((w) => !sentAt.has(w.id)).map((w) => w.creationMomentumHeight),
+        ...allUnwraps.filter((u) => !sentAt.has(u.transactionHash)).map((u) => u.registrationMomentumHeight)]
+      const [[redeems, blocks], timeOf] = await Promise.all([readEvmRedeems(allWraps, current), momentumTimes(a, heights, momentumSeconds())])
       if (!current()) return
       activity.redeemBlocks = redeems
       activity.evmBlocks = blocks
-      activity.items = build(allWraps, allUnwraps)
+      activity.items = build(allWraps, allUnwraps, timeOf)
       activity.builtAt = Date.now() / 1000
       activity.readAt = Date.now()
       activity.loadedOnce = true
@@ -268,7 +310,7 @@ export function refreshActivity(): Promise<void> {
         save()
       }
     } catch (error) {
-      if (current()) { activity.error = error instanceof Error && error.message === 'History changed while paging' ? 'History changed while reading. Refresh.' : 'History unavailable'; activity.readAt = 0 }
+      if (current()) { activity.error = error instanceof HistoryChangedError ? 'History changed while reading. Refresh.' : 'History unavailable'; activity.readAt = 0 }
     } finally {
       if (current()) { active = null; activity.loading = false }
     }
@@ -304,15 +346,12 @@ async function readEvmRedeems(wraps: WrapRequest[], current: () => boolean): Pro
   return [redeemBlocks, evmBlocks]
 }
 
-function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
-  const momentumSeconds = bridge.orch?.estimatedMomentumTime || node.rate
+/** When each request sent from this browser was sent, by its hash. */
+const sentTimes = () => new Map(localHere().map((r) => [r.kind === 'wrap' ? r.id : r.txHash.replace(/^0x/, '').toLowerCase(), r.createdAt]))
+
+function build(wraps: WrapRequest[], unwraps: UnwrapRequest[], timeOf: (height: number) => number): Item[] {
   const items: Item[] = []
-  const now = Date.now() / 1000
-  const ageOf = (height: number) => now - Math.max(0, node.height - height) * momentumSeconds
-  // A request sent from this browser keeps the time it was sent, so its row
-  // does not move when the chain's own (estimated) time takes over.
-  const sentAt = new Map<string, number>()
-  for (const r of localHere()) sentAt.set(r.kind === 'wrap' ? r.id : r.txHash.replace(/^0x/, '').toLowerCase(), r.createdAt)
+  const now = Date.now() / 1000, sentAt = sentTimes(), pace = momentumSeconds()
 
   for (const w of wraps) {
     const route = routeByZts(w.chainId, w.tokenStandard)
@@ -327,7 +366,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       amount: w.amount - w.fee,
       symbol: route?.evm?.symbol ?? w.token?.symbol ?? '',
       decimals: route?.evm?.decimals ?? w.token?.decimals ?? 8,
-      createdAt: sentAt.get(w.id) ?? ageOf(w.creationMomentumHeight),
+      createdAt: sentAt.get(w.id) ?? timeOf(w.creationMomentumHeight),
       bonus: false,
       wrap: w,
       context: activity.context,
@@ -335,7 +374,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       status: wrapStatus({
         signature: w.signature,
         confirmationsToFinality: w.confirmationsToFinality,
-        momentumSeconds,
+        momentumSeconds: pace,
         redeemBlock: rb === undefined ? null : BigInt(rb),
         evmBlock: eb === undefined ? null : BigInt(eb),
         redeemDelay: route?.evmInfo?.redeemDelay ?? null,
@@ -353,12 +392,12 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       amount: u.amount,
       symbol: u.token?.symbol ?? route?.zts?.symbol ?? '',
       decimals: u.token?.decimals ?? 8,
-      createdAt: sentAt.get(u.transactionHash) ?? ageOf(u.registrationMomentumHeight),
+      createdAt: sentAt.get(u.transactionHash) ?? timeOf(u.registrationMomentumHeight),
       bonus: isAffiliateEntry(u.logIndex),
       unwrap: u,
       context: activity.context,
       sourceTx: u.transactionHash,
-      status: unwrapStatus({ ...u, momentumSeconds }),
+      status: unwrapStatus({ ...u, momentumSeconds: pace }),
     })
   }
   // Sent here, not on chain yet.
@@ -384,6 +423,12 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
       const route = routeByEvmToken(r.chainId, r.tokenAddress)
       const net = bridge.evmNetworks[r.chainId]
       const wait = (net?.confirmations ?? 0) * (net?.blockTime ?? 12) - (now - r.createdAt)
+      const sent = operationForHash('evm', r.chainId, r.txHash)
+      const status: Status<string> = r.outcome === 'reverted' ? { state: 'failed', label: 'Reverted', tone: 'danger' }
+        : r.outcome === 'replaced' ? { state: 'failed', label: 'Cancelled', tone: 'dim' }
+        : r.outcome === 'altered' ? { state: 'failed', label: 'Changed', tone: 'warn' }
+        : sent && dismissed(sent) ? { state: 'failed', label: 'Dismissed', tone: 'dim' }
+        : { state: 'signing', label: wait > 0 ? 'Confirming' : 'Signing', tone: 'wait', eta: wait > 0 ? wait : undefined }
       items.push({
         key: `u:${nodeContext()}:${r.chainId}:${r.contract ?? ''}:${r.txHash.toLowerCase()}`,
         kind: 'unwrap',
@@ -396,7 +441,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
         bonus: false,
         context: activity.context,
       sourceTx: r.txHash,
-        status: { state: 'signing', label: wait > 0 ? 'Confirming' : 'Signing', tone: 'wait', eta: wait > 0 ? wait : undefined },
+        status,
       })
     }
   }
@@ -407,6 +452,10 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
 export const pendingCount = () => activity.items.filter((i) => !['done', 'revoked', 'failed'].includes(i.status.state)).length
 export const actionCount = () => activity.items.filter((i) => ['redeem', 'finish'].includes(i.status.state)).length
 
+/** A recent send that is still open is asked about as often as a pending transfer: its account waits for the answer. */
+const openSend = () => operations.entries.some((r) => r.hash && ['submitted', 'unknown'].includes(r.state) && !dismissed(r) &&
+  !needsLook(activity.checks[r.id]) && Date.now() / 1000 - r.createdAt < 86_400)
+
 export function startActivity() {
   let last = 0
   watch(
@@ -414,7 +463,7 @@ export function startActivity() {
     () => {
       const now = Date.now()
       // Every ~30 s while something is pending, every 2 min otherwise.
-      const every = pendingCount() ? 30_000 : 120_000
+      const every = pendingCount() || openSend() ? 30_000 : 120_000
       if (now - last > every) {
         last = now
         void refreshActivity()
