@@ -35,7 +35,9 @@ export interface Operation extends OperationIntent {
   nonce?: number
   /** The mined transaction that took the original's place: a speed-up, a cancel or another send. */
   replacedBy?: string
-  /** When the user saw that the wallet had put other details under this hash, and closed it. */
+  /** One that did, but neither makes the same call nor cancels it. Kept for the user to look at: an RPC can name it for minutes only. */
+  holder?: string
+  /** When the user saw that the wallet had sent something else, and closed it. */
   alteredAt?: number
 }
 export const UNKNOWN_REVIEW_DELAY_SECONDS = 60
@@ -69,20 +71,22 @@ function valid(value: unknown): value is Operation {
     (r.droppedAt === undefined || r.source === 'evm' && r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= r.createdAt + DROPPED_REVIEW_DELAY_SECONDS) &&
     (r.seenAt === undefined || r.droppedAt !== undefined && Number.isSafeInteger(r.seenAt) && r.seenAt >= r.createdAt) &&
     (r.nonce === undefined || r.source === 'evm' && r.hash !== undefined && validNonce(r.nonce)) && validReplacement(r) &&
+    (r.holder === undefined || r.source === 'evm' && r.hash !== undefined && validHash('evm', r.holder) && r.holder.toLowerCase() !== r.hash.toLowerCase()) &&
     (r.reportedHashes === undefined || r.state === 'mismatch' && Array.isArray(r.reportedHashes) && r.reportedHashes.length > 0 && r.reportedHashes.length <= 8 && r.reportedHashes.every((hash: unknown) => validHash(r.source, hash)) && (r.hash === undefined || r.reportedHashes.length === 1 && r.reportedHashes[0].toLowerCase() === r.hash.toLowerCase()))
 }
 
 const validNonce = (nonce: unknown): nonce is number => Number.isSafeInteger(nonce) && (nonce as number) >= 0
 
 /**
- * `replaced` names what took the original's place, or says when the user saw
- * that the wallet had changed it. A landed call may name one too: a speed-up.
+ * `replaced` names what took the original's place, says when the user saw that
+ * the wallet had sent something else, or both. A landed call may name one too:
+ * a speed-up.
  */
 function validReplacement(r: Pick<Operation, 'source' | 'state' | 'hash' | 'replacedBy' | 'alteredAt' | 'createdAt'>): boolean {
-  if (r.alteredAt !== undefined) return r.source === 'evm' && r.hash !== undefined && r.state === 'replaced' && r.replacedBy === undefined && Number.isSafeInteger(r.alteredAt) && r.alteredAt >= r.createdAt
-  if (r.replacedBy === undefined) return r.state !== 'replaced'
-  return r.source === 'evm' && r.hash !== undefined && ['confirmed', 'reverted', 'replaced'].includes(r.state) &&
-    validHash('evm', r.replacedBy) && r.replacedBy.toLowerCase() !== r.hash.toLowerCase()
+  if (r.replacedBy !== undefined && !(r.source === 'evm' && r.hash !== undefined && ['confirmed', 'reverted', 'replaced'].includes(r.state) &&
+    validHash('evm', r.replacedBy) && r.replacedBy.toLowerCase() !== r.hash.toLowerCase())) return false
+  if (r.alteredAt !== undefined) return r.source === 'evm' && r.hash !== undefined && r.state === 'replaced' && Number.isSafeInteger(r.alteredAt) && r.alteredAt >= r.createdAt
+  return r.replacedBy !== undefined || r.state !== 'replaced'
 }
 
 export function validHash(source: OperationIntent['source'], hash: unknown): hash is string {
@@ -144,6 +148,7 @@ function mergeStored() {
       if (!local.reportedHashes && stored.reportedHashes) local.reportedHashes = [...stored.reportedHashes]
       if (local.reviewedAt === undefined && stored.reviewedAt !== undefined) local.reviewedAt = stored.reviewedAt
       if (local.nonce === undefined && stored.nonce !== undefined) local.nonce = stored.nonce
+      if (local.holder === undefined && stored.holder !== undefined) local.holder = stored.holder
       for (const at of ['droppedAt', 'seenAt'] as const) if ((stored[at] ?? 0) > (local[at] ?? 0)) local[at] = stored[at]
       if (stored.state === 'mismatch' || terminal(stored.state)) Object.assign(local, stored)
       // The Syrius app answers in whichever tab its callback opens; the tab
@@ -195,6 +200,8 @@ export function dismissed(record: Operation): boolean {
 
 /** A check that leaves nothing to wait for: the network lacks the send, and its nonce is used or was never seen. */
 export const droppable = (outcome: EvmOutcome | undefined) => outcome === 'displaced' || outcome === 'missing'
+/** A check that found a mined transaction which is not what was asked for: only the user can say what came of it. */
+export const needsLook = (outcome: EvmOutcome | undefined) => outcome === 'altered' || outcome === 'superseded'
 
 export function unresolvedOperation(source: OperationIntent['source'], chainId: number, account: string, intent?: OperationIntent): Operation | undefined {
   return operations.entries.find((r) => r.source === source && r.chainId === chainId && r.account.toLowerCase() === account.toLowerCase() &&
@@ -249,6 +256,7 @@ export async function reviewDroppedOperation(id: string, acknowledged: boolean, 
     const outcome = await check(record)
     // Asking may have found its outcome instead.
     if (!undecided(record)) return
+    if (needsLook(outcome)) throw new Error('Your wallet sent something else. Look at it first.')
     if (!droppable(outcome)) throw new Error('It may still land. Cancel it in your wallet first.')
     record.droppedAt = Math.max(Math.floor(Date.now() / 1000), (record.seenAt ?? 0) + 1)
     persist()
@@ -256,17 +264,18 @@ export async function reviewDroppedOperation(id: string, acknowledged: boolean, 
 }
 
 /**
- * Closes a send whose wallet put other details under its hash, once the user
- * has looked at it. Mined, that transaction has used up the wallet's request:
- * what the page asked for never became one and can't any more. So nothing has
- * to be waited for, and the same send may be made again, as after a cancel.
+ * Closes a send whose wallet put other details under its hash, or under the
+ * one that took its place, once the user has looked at it. Mined, that
+ * transaction has used up the wallet's request: what the page asked for never
+ * became one and can't any more. So nothing has to be waited for, and the same
+ * send may be made again, as after a cancel.
  */
 export async function reviewAlteredOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
   return whileNobodySends(async () => {
     const record = underReview(id, acknowledged), outcome = await check(record)
     if (!undecided(record)) return
-    if (outcome !== 'altered') throw new Error('Not confirmed yet. Check again later.')
-    updateOperation(id, { state: 'replaced', alteredAt: Math.max(Math.floor(Date.now() / 1000), record.createdAt) })
+    if (!needsLook(outcome)) throw new Error('Not confirmed yet. Check again later.')
+    updateOperation(id, { state: 'replaced', alteredAt: Math.max(Math.floor(Date.now() / 1000), record.createdAt), ...(outcome === 'superseded' ? { replacedBy: record.holder } : {}) })
   })
 }
 
@@ -290,15 +299,26 @@ export function noteSeen(id: string) {
   try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
 }
 
-/** Another record of this journal is that very transaction. */
+/**
+ * Another record of this journal is that very transaction. One the user closed
+ * only names what used its nonce, which may be this one, sped up.
+ */
 export const heldByAnother = (operation: Operation, hash: string) => operations.entries.some((r) => r.id !== operation.id && r.source === operation.source &&
-  r.chainId === operation.chainId && [r.hash, r.replacedBy].some((h) => h?.toLowerCase() === hash.toLowerCase()))
+  r.chainId === operation.chainId && [r.hash, r.alteredAt === undefined ? r.replacedBy : undefined].some((h) => h?.toLowerCase() === hash.toLowerCase()))
 
 /** A dropped transaction can't be looked up by its hash later, so its nonce is kept from when it could. */
 export function noteNonce(id: string, nonce: unknown) {
   const record = operations.entries.find((r) => r.id === id)
   if (!record?.hash || record.source !== 'evm' || record.nonce !== undefined || terminal(record.state) || !validNonce(nonce)) return
   record.nonce = nonce
+  try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
+}
+
+/** What took a send's place, for the user to look at: the RPC that named it may not be able to later. */
+export function noteHolder(id: string, hash: string) {
+  const record = operations.entries.find((r) => r.id === id)
+  if (!record?.hash || record.source !== 'evm' || terminal(record.state) || !validHash('evm', hash) || record.holder === hash.toLowerCase()) return
+  record.holder = hash.toLowerCase()
   try { persist() } catch { /* kept in memory; the journal's own error is shown */ }
 }
 

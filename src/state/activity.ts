@@ -17,7 +17,7 @@ import { allPages, HistoryChangedError, mapLimit } from '../core/paging.ts'
 import { isAddress, parseZts } from '../znn/primitives.ts'
 import { isEvmRecipient } from '../core/recipient.ts'
 import { parseEventLogs } from 'viem'
-import { dismissed, operationForHash, operations } from './operations.ts'
+import { dismissed, needsLook, operationForHash, operations } from './operations.ts'
 import type { EvmOutcome } from './reconcile.ts'
 
 const KEY = 'bridge.activity.v2'
@@ -171,14 +171,19 @@ function followSends(): boolean {
   for (const r of activity.local) {
     if (r.kind !== 'unwrap' || r.outcome) continue
     const sent = operationForHash('evm', r.chainId, r.txHash)
-    // What the wallet changed may still hold this unwrap, a relayed one for instance: its receipt decides that.
-    if (sent?.alteredAt) continue
-    if (sent?.state === 'reverted' || sent?.state === 'replaced') { r.outcome = sent.state; r.terminal = true; changed = true }
+    // What the wallet sent instead may still hold this unwrap, a relayed one for instance: its receipt decides that.
+    if (sent?.alteredAt) {
+      if (sent.replacedBy) { r.txHash = sent.replacedBy; delete r.logIndex; changed = true }
+    } else if (sent?.state === 'reverted' || sent?.state === 'replaced') { r.outcome = sent.state; r.terminal = true; changed = true }
     else if (sent?.state === 'confirmed' && sent.replacedBy) { r.txHash = sent.replacedBy; delete r.logIndex; changed = true }
   }
   if (changed) save()
   return changed
 }
+
+/** The user has seen that the wallet sent this instead of what the page asked for. */
+const sentInstead = (r: LocalUnwrap) => operations.entries.some((o) => o.alteredAt && o.source === 'evm' && o.chainId === r.chainId &&
+  (o.replacedBy ?? o.hash)?.toLowerCase() === r.txHash.toLowerCase())
 
 /** Addresses whose history is read: the connected ones and every recipient used here. */
 function addresses() {
@@ -239,7 +244,7 @@ export function refreshActivity(): Promise<void> {
         if (!current()) return
         const { reconcileZenon, reconcileEvm } = await import('./reconcile.ts')
         if (operation.source === 'zenon' && operation.chainId === zenonChain()) await reconcileZenon(a, operation, operation.hash, current).catch(() => false)
-        else if (operation.source === 'evm') await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, operation.hash, current).then((outcome) => { activity.checks[operation.id] = outcome }, () => false)
+        else if (operation.source === 'evm') await reconcileEvm(readClient(operation.chainId, walletForReads()), operation, operation.hash, current).then((outcome) => { if (current()) activity.checks[operation.id] = outcome }, () => false)
       }
       // A row that moved to another hash is another history: read that one.
       if (current() && followSends()) { active = null; return refreshActivity() }
@@ -270,7 +275,7 @@ export function refreshActivity(): Promise<void> {
               const stored = activity.local.find((x) => x.kind === 'unwrap' && x.txHash === r.txHash && x.znn === r.znn) as LocalUnwrap | undefined
               const logs = receipt.status === 'success' ? parseEventLogs({ abi: bridgeAbi, eventName: 'Unwrapped', logs: receipt.logs.filter((l) => l.address.toLowerCase() === contract.toLowerCase()) }) : []
               if (logs.length !== 1 || logs[0].args.token.toLowerCase() !== r.tokenAddress.toLowerCase() || logs[0].args.to.split('&')[0] !== r.toAddress) {
-                if (current() && stored && operationForHash('evm', r.chainId, r.txHash)?.alteredAt) { stored.outcome = 'altered'; stored.terminal = true; save() }
+                if (current() && stored && sentInstead(r)) { stored.outcome = 'altered'; stored.terminal = true; save() }
                 continue
               }
               logIndex = logs[0].logIndex
@@ -449,7 +454,7 @@ export const actionCount = () => activity.items.filter((i) => ['redeem', 'finish
 
 /** A recent send that is still open is asked about as often as a pending transfer: its account waits for the answer. */
 const openSend = () => operations.entries.some((r) => r.hash && ['submitted', 'unknown'].includes(r.state) && !dismissed(r) &&
-  activity.checks[r.id] !== 'altered' && Date.now() / 1000 - r.createdAt < 86_400)
+  !needsLook(activity.checks[r.id]) && Date.now() / 1000 - r.createdAt < 86_400)
 
 export function startActivity() {
   let last = 0

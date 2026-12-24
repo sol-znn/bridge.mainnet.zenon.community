@@ -3,7 +3,7 @@ import { TransactionNotFoundError, TransactionReceiptNotFoundError, type PublicC
 import type { ZenonApi } from '../znn/api.ts'
 import { computeBlockHash } from '../znn/block.ts'
 import { addressFromPublicKey, formatAddress, fromBase64, fromHex, toHex } from '../znn/primitives.ts'
-import { heldByAnother, noteNonce, noteSeen, updateOperation, validHash, type Operation } from './operations.ts'
+import { heldByAnother, noteHolder, noteNonce, noteSeen, updateOperation, validHash, type Operation } from './operations.ts'
 
 /** Exact original hash only. No address-history search, nonce discovery or replacement signing. */
 export async function reconcileZenon(a: ZenonApi, operation: Operation, hash = operation.hash, current: () => boolean = () => true): Promise<boolean> {
@@ -31,9 +31,10 @@ export async function reconcileZenon(a: ZenonApi, operation: Operation, hash = o
  *   displaced   another transaction used its nonce, and the reader can't say which
  *   missing     the network doesn't have it, and its nonce was never seen
  *   altered     mined under its hash, with other details than were asked for
+ *   superseded  another transaction used its nonce, for something the user has to look at
  *   unsure      this RPC won't say whether the network has it
  */
-export type EvmOutcome = 'resolved' | 'pending' | 'open' | 'displaced' | 'missing' | 'altered' | 'unsure'
+export type EvmOutcome = 'resolved' | 'pending' | 'open' | 'displaced' | 'missing' | 'altered' | 'superseded' | 'unsure'
 
 /** Null when the network has none. Undefined for any other answer: BNB Chain's public RPC refuses hashes it doesn't know. */
 const absent = (error: unknown) => (error instanceof TransactionNotFoundError || error instanceof TransactionReceiptNotFoundError ? null : undefined)
@@ -105,6 +106,11 @@ export async function reconcileEvm(reader: PublicClient, operation: Operation, h
   if (!original) return gone ? 'pending' : 'unsure'
   if (operation.nonce === undefined) return gone ? 'missing' : 'unsure'
   if (await reader.getTransactionCount({ address: operation.account as `0x${string}` }) <= operation.nonce) return gone ? 'open' : 'pending'
+  // One seen there before is asked first: to find it anew can take dozens of
+  // requests, and minutes later this RPC may not be able to.
+  const known = operation.holder && await reconcileReplacement(reader, operation, operation.holder, current, confirmations)
+  if (known === 'resolved' || known === 'superseded') return known
+  if (!current()) return 'pending'
   const holder = await nonceHolder(reader, operation.account as `0x${string}`, operation.nonce).catch(() => null)
   if (!current()) return 'pending'
   // The original itself may have used its nonce where the RPC won't say.
@@ -120,6 +126,10 @@ export async function reconcileEvm(reader: PublicClient, operation: Operation, h
  * same call counts, as for a send whose hash was never known: mined since this
  * one was made, not another send of this journal, and only while the network
  * doesn't have the original.
+ *
+ * It ends the send as cancelled only when it is a cancel, or another send of
+ * this page. The wallet may have changed the original before it went out, and
+ * then sped that up: such a call did land, and was not the one asked for.
  */
 export async function reconcileReplacement(reader: PublicClient, operation: Operation, hash: string, current: () => boolean = () => true, confirmations = 2): Promise<EvmOutcome> {
   if (operation.source !== 'evm' || operation.state === 'mismatch' || !operation.hash) throw new Error('Wallet sent different details. Contact wallet support.')
@@ -129,7 +139,8 @@ export async function reconcileReplacement(reader: PublicClient, operation: Oper
   if (!transaction || !receipt) return transaction === undefined || receipt === undefined ? 'unsure' : 'pending'
   if (!same(transaction.from, operation.account)) throw new Error('That transaction is a different send')
   // Where the nonce went to another send of this page, the call was made once, by that one.
-  const repeated = sameCall(operation, transaction) && !heldByAnother(operation, hash)
+  const another = heldByAnother(operation, hash), repeated = sameCall(operation, transaction) && !another
+  const cancel = transaction.input === '0x' && transaction.value === 0n
   const mined = await reader.getBlock({ blockNumber: receipt.blockNumber })
   if (operation.nonce === undefined) {
     const original = await lookUp(reader, operation, operation.hash as `0x${string}`)
@@ -139,6 +150,10 @@ export async function reconcileReplacement(reader: PublicClient, operation: Oper
   }
   if (operation.nonce !== undefined && transaction.nonce !== operation.nonce) throw new Error('That transaction is a different send')
   if (!await settled(reader, operation, receipt, current, confirmations) || (await reader.getBlock()).timestamp - mined.timestamp < REPLACED_DEPTH_SECONDS) return 'pending'
+  if (!repeated && !another && !cancel) {
+    noteHolder(operation.id, hash)
+    return 'superseded'
+  }
   updateOperation(operation.id, { state: !repeated ? 'replaced' : receipt.status === 'success' ? 'confirmed' : 'reverted', replacedBy: hash })
   return 'resolved'
 }

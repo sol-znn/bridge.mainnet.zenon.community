@@ -107,6 +107,18 @@ describe('the row of an unwrap its wallet replaced', () => {
   })
 })
 
+describe('a refresh another one has overtaken', () => {
+  it('does not write its answer over the newer one', async () => {
+    chain({ hash: other, nonce: 5, input: '0x9999' }); const x = await sentUnwrap(), id = x.operations.entries[0].id
+    const { evm } = await import('../../src/state/evm.ts'), answer = mock.reader.getTransaction.getMockImplementation()
+    let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve })
+    mock.reader.getTransaction.mockImplementationOnce(async (q: any) => { await gate; return answer(q) })
+    const slow = x.refreshActivity(); await vi.waitFor(() => expect(mock.reader.getTransaction).toHaveBeenCalled())
+    evm.account = account as `0x${string}`; await x.refreshActivity(); expect(x.activity.checks[id]).toBe('superseded')
+    release(); await slow; expect(x.activity.checks[id]).toBe('superseded')
+  })
+})
+
 describe('the row of an unwrap the wallet changed', () => {
   async function closed(mined: Parameters<typeof chain>[0]) {
     chain(mined); const x = await sentUnwrap(), { reconcileEvm } = await import('../../src/state/reconcile.ts')
@@ -119,6 +131,16 @@ describe('the row of an unwrap the wallet changed', () => {
     const x = await closed({ hash, nonce: 5, input: '0x9999', unwraps: false, ...how })
     expect(x.activity.items[0]).toMatchObject({ status: { state: 'failed', label: 'Changed' } }); expect(x.pendingCount()).toBe(0)
     expect(JSON.parse(localStorage.getItem('bridge.activity.v2')!)[0]).toMatchObject({ txHash: hash, outcome: 'altered' })
+  })
+  // The wallet changed the unwrap, and then sped that one up.
+  it.each([[false, { state: 'failed', label: 'Changed' }], [true, { state: 'signing' }]] as const)('moves to the hash that took its place and lets its receipt decide: holds an unwrap %s', async (unwraps, status) => {
+    chain({ hash: other, nonce: 5, input: '0x9999', unwraps }); const x = await sentUnwrap(), { reconcileEvm } = await import('../../src/state/reconcile.ts')
+    await x.refreshActivity(); const id = x.operations.entries[0].id
+    expect(x.activity.checks[id]).toBe('superseded'); expect(x.activity.items[0]).toMatchObject({ sourceTx: hash, status: { state: 'signing' } })
+    await x.reviewAlteredOperation(id, true, (o) => reconcileEvm(mock.reader, o)); await x.refreshActivity()
+    await vi.waitFor(() => expect(x.activity.loading).toBe(false))
+    expect(x.activity.local[0]).toMatchObject({ txHash: other, ...(unwraps ? { logIndex: 7 } : { outcome: 'altered' }) })
+    expect(x.activity.items[0]).toMatchObject({ sourceTx: other, status })
   })
   it('goes on when a relayer made that very unwrap for the account', async () => {
     const x = await closed({ hash, nonce: 77, from: '0x' + '99'.repeat(20), to: '0x' + '88'.repeat(20), input: '0x9999', unwraps: true })

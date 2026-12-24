@@ -269,6 +269,43 @@ try {
   assert.equal((await page.evaluate(() => JSON.parse(localStorage.getItem('bridge.operations.v1'))))[0].state, 'replaced')
   check('a transaction the wallet changed is explained and closes only on the user\'s word')
   await clean()
+  // The network no longer has the original. With `landed`, that one has its nonce.
+  const gone = (kind, age, landed) => page.evaluate((kind, age, landed) => {
+    const f = window.__fixture, original = '0x'+'a1'.repeat(32), to = '0x'+'34'.repeat(20), request = f.provider.request
+    f.provider.request = async (req) => {
+      const [asked] = req.params ?? []
+      // An RPC that keeps no old state can't say what used the nonce.
+      if (f.forgetful && (req.method === 'eth_getTransactionBySenderAndNonce' || req.method === 'eth_getTransactionCount' && req.params[1] !== 'latest')) throw new Error('missing trie node')
+      if (asked === original) return null
+      if (landed && req.method === 'eth_getTransactionCount') return '0x6'
+      if (landed && ['eth_getTransactionByHash', 'eth_getTransactionBySenderAndNonce'].includes(req.method)) return { hash: landed, from: f.evm.account, to, input: '0x095ea7b302', value: '0x0', nonce: '0x5',
+        blockNumber: '0x100', blockHash: '0x'+'ef'.repeat(32), transactionIndex: '0x0', gas: '0x100000', gasPrice: '0x1', v: '0x1b', r: '0x'+'01'.repeat(32), s: '0x'+'02'.repeat(32), type: '0x0' }
+      const answer = await request(req)
+      if (req.method === 'eth_getTransactionReceipt') return { ...answer, transactionHash: landed, to }
+      return req.method === 'eth_getBlockByNumber' && asked === 'latest' ? { ...answer, timestamp: '0x'+(Number(answer.timestamp)+60).toString(16) } : answer
+    }
+    localStorage.setItem('bridge.operations.v1', JSON.stringify([{ id: 'gone-fixture', source: 'evm', chainId: 1, account: f.evm.account, kind, payload: JSON.stringify({ to, data: '0x095ea7b301', value: '0' }),
+      state: 'unknown', hash: original, createdAt: Math.floor(Date.now()/1000)-age, ...(landed ? { nonce: 5 } : {}) }]))
+    f.restoreOperations(); location.hash = '#/activity'
+  }, kind, age, landed)
+  const spedUp = '0x'+'a2'.repeat(32)
+  await page.evaluate(() => { window.__fixture.forgetful = true })
+  await gone('approve', 700, spedUp)
+  await page.waitForSelector('[data-testid="operation-recovery"]')
+  await page.click('[data-testid="operation-recovery"] button::-p-text(Check)'); await page.waitForSelector('[data-testid="hashless-review-ack"]')
+  await page.click('[data-testid="hashless-review-ack"]'); await page.evaluate(() => { window.__fixture.forgetful = false }); await page.click('[data-testid="hashless-review-action"]')
+  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Your wallet sent something else in its place'))
+  // The tick was for "My wallet shows it failed, cancelled or replaced".
+  assert.equal(await page.$eval('[data-testid="hashless-review-ack"]', (e) => e.checked), false)
+  assert.deepEqual(await page.$eval('[data-testid="hashless-review-action"]', (e) => [e.disabled, e.textContent.trim()]), [true, 'Close'])
+  assert.equal(await page.$eval('[data-testid="operation-recovery"] a', (e) => e.textContent.trim()), spedUp)
+  await page.click('[data-testid="hashless-review-ack"]'); await page.click('[data-testid="hashless-review-action"]')
+  await page.waitForSelector('[data-testid="operation-replaced"]')
+  const changedText = await page.$eval('[data-testid="operation-replaced"]', (e) => e.textContent)
+  assert.match(changedText, /Approval.*Changed/); assert(changedText.includes(spedUp)); assert(!/Cancelled/.test(changedText))
+  assert.equal(await page.$('[data-testid="operation-recovery"]'), null)
+  check('a changed send that was then sped up is linked and closed by the user, never called cancelled')
+  await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))
     await page.waitForSelector('input[aria-label="wZNN amount"]')

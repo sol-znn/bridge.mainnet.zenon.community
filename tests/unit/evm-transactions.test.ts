@@ -111,6 +111,12 @@ describe('a transaction the wallet replaced', () => {
     expect(x.operations.error).toBe('')
     expect(x.beginOperation({ source: 'evm', chainId: 1, account, kind: 'fixture', payload: JSON.stringify({ to: contract, data: '0x1234', value: '0' }) }).state).toBe('awaiting-wallet')
   })
+  it('does not call a sped-up send cancelled when the wallet had changed it', async () => {
+    const x = await replaced({ input: '0x9999' })
+    await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('changed the details')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'unknown', holder: other })
+    expect(() => x.beginOperation({ ...next, source: 'evm' })).toThrow('unconfirmed')
+  })
   it('reports a sped-up call that reverted as reverted', async () => {
     const x = await replaced({}, 'reverted')
     await expect(x.successfulReceipt(x.reader, 1, hash as `0x${string}`)).rejects.toThrow('reverted')

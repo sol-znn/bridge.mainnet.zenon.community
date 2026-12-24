@@ -16,10 +16,10 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
-interface Tx { hash: string; nonce: number; at: bigint | null; to?: string; input?: string; status?: string; from?: string }
+interface Tx { hash: string; nonce: number; at: bigint | null; to?: string; input?: string; status?: string; from?: string; value?: bigint }
 /** A chain at `head` whose account has mined the given transactions, in nonce order. */
 function chain(head: bigint, txs: Tx[], keeps = 10_000n, blockSeconds = 12) {
-  const full = (t: Tx) => ({ hash: t.hash, from: t.from ?? account, to: t.to ?? contract, input: t.input ?? '0x1234', value: 0n, nonce: t.nonce, blockNumber: t.at, blockHash: t.at === null ? null : blockHash(t.at) })
+  const full = (t: Tx) => ({ hash: t.hash, from: t.from ?? account, to: t.to ?? contract, input: t.input ?? '0x1234', value: t.value ?? 0n, nonce: t.nonce, blockNumber: t.at, blockHash: t.at === null ? null : blockHash(t.at) })
   // Its head is now.
   const state = { head, txs, startedAt: Math.floor(Date.now() / 1000) - Number(head) * blockSeconds }
   const reader = {
@@ -243,6 +243,79 @@ describe('a send the wallet changed before it went out', () => {
   })
 })
 
+describe('a transaction that took the place of a send without being the same call or a cancel', () => {
+  // The user lowers an approval's amount, then speeds that up: the new hash has the lowered amount too.
+  const edited: Tx = { hash, nonce: 5, at: null, input: '0x9999' }, spedUp: Tx = { hash: other, nonce: 5, at: 900n, input: '0x9999' }
+  const check = (x: Awaited<ReturnType<typeof lost>>, txs: Tx[], keeps?: bigint) => (o: typeof x.operation) => x.reconcileEvm(chain(1000n, txs, keeps).reader, o)
+
+  it('is never called cancelled: the changed send landed, and the user has to see it', async () => {
+    const x = await lost()
+    expect(await check(x, [edited])(x.operation)).toBe('pending')
+    expect(await check(x, [spedUp])(x.operation)).toBe('superseded')
+    expect(x.operation).toMatchObject({ hash, state: 'unknown', holder: other }); expect(x.operation.replacedBy).toBeUndefined()
+    expect(x.held()).toBe(true); expect(() => x.beginOperation(intent)).toThrow('unconfirmed')
+  })
+  it.each([['reverted', { status: 'reverted' }], ['to another contract', { to: account }], ['a plain payment', { input: '0x', value: 7n }]] as const)('nor when it is %s', async (_what, change) => {
+    const x = await lost(5)
+    expect(await check(x, [{ ...spedUp, ...change }])(x.operation)).toBe('superseded'); expect(x.held()).toBe(true)
+  })
+  it('waits until it is as deep as any other replacement', async () => {
+    const x = await lost(5)
+    expect(await check(x, [{ ...spedUp, at: 1000n }])(x.operation)).toBe('pending'); expect(x.operation.holder).toBeUndefined()
+  })
+  it('closes on the user\'s word, names it, and then allows the same send again', async () => {
+    const x = await lost(5)
+    await expect(x.reviewAlteredOperation(x.operation.id, false, check(x, [spedUp]))).rejects.toThrow('Tick the box')
+    await x.reviewAlteredOperation(x.operation.id, true, check(x, [spedUp]))
+    x.restoreOperations(); expect(x.operations.error).toBe('')
+    expect(x.operations.entries[0]).toMatchObject({ hash, state: 'replaced', replacedBy: other, alteredAt: Math.floor(Date.now() / 1000) })
+    expect(x.held()).toBe(false); expect(x.beginOperation(intent).state).toBe('awaiting-wallet')
+  })
+  it('is still known when the RPC can no longer say what used the nonce, and checked again', async () => {
+    const x = await lost(5)
+    expect(await check(x, [spedUp], 10n)(x.operation)).toBe('displaced')
+    // Pasted from the wallet, or found while the RPC still could.
+    expect(await x.reconcileReplacement(chain(1000n, [spedUp], 10n).reader, x.operation, other)).toBe('superseded')
+    x.restoreOperations(); const again = x.operations.entries[0]
+    expect(await check(x, [spedUp], 10n)(again)).toBe('superseded')
+    // Off the chain again, with something unnamed in its place: it may be dismissed like any other.
+    expect(await check(x, [{ hash: '0x' + '77'.repeat(32), nonce: 5, at: 900n }], 10n)(again)).toBe('displaced')
+    expect(again.state).toBe('unknown'); expect(x.held()).toBe(true)
+  })
+  it('is looked for once: later checks ask about that very transaction', async () => {
+    const x = await lost(5), { reader } = chain(1000n, [spedUp])
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('superseded'); expect(reader.getTransactionCount.mock.calls.length).toBeGreaterThan(5)
+    reader.getTransactionCount.mockClear()
+    expect(await x.reconcileEvm(reader, x.operation)).toBe('superseded'); expect(reader.getTransactionCount).toHaveBeenCalledTimes(1)
+  })
+  it('says nothing about it when the page has moved on meanwhile', async () => {
+    const x = await lost(5); await check(x, [spedUp])(x.operation)
+    const { reader } = chain(1000n, [spedUp], 10n), answers = [true, false]
+    expect(await x.reconcileEvm(reader, x.operation, hash, () => answers.shift() ?? false)).toBe('pending')
+  })
+  it('gives way to the original when that is what landed after all', async () => {
+    const x = await lost(5); await check(x, [spedUp])(x.operation)
+    expect(await check(x, [{ hash, nonce: 5, at: 900n }])(x.operation)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'confirmed' }); expect(x.operation.replacedBy).toBeUndefined()
+    x.restoreOperations(); expect(x.operations.error).toBe('')
+  })
+  it('closes a send that was dismissed before anything could name it', async () => {
+    const x = await lost(5); vi.setSystemTime(Date.now() + 600_000)
+    await x.reviewDroppedOperation(x.operation.id, true, check(x, [spedUp], 10n)); expect(x.dismissed(x.operation)).toBe(true)
+    await x.reviewAlteredOperation(x.operation.id, true, check(x, [spedUp]))
+    expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other, alteredAt: expect.any(Number) }); expect(x.beginOperation(intent).state).toBe('awaiting-wallet')
+  })
+  it('is no reason to dismiss: the user is told to look', async () => {
+    const x = await lost(5); vi.setSystemTime(Date.now() + 600_000)
+    await expect(x.reviewDroppedOperation(x.operation.id, true, check(x, [spedUp]))).rejects.toThrow('Look at it first'); expect(x.held()).toBe(true)
+  })
+  it('reaches the other tabs', async () => {
+    const here = await lost(5); vi.resetModules(); const there = await import('../../src/state/operations.ts')
+    await check(here, [spedUp])(here.operation)
+    expect(() => there.beginOperation(different)).toThrow('unconfirmed'); expect(there.operations.entries[0]).toMatchObject({ holder: other, state: 'unknown' })
+  })
+})
+
 describe('two sends of this page that look alike', () => {
   const landed: Tx = { hash: other, nonce: 5, at: 998n }
   /** An identical send, already confirmed under `other`, then the one the page lost track of. */
@@ -261,6 +334,22 @@ describe('two sends of this page that look alike', () => {
   it('nor when the second has no hash at all', async () => {
     const x = await twins(); x.operation.hash = undefined; x.operation.state = 'unknown'
     await expect(x.reconcileEvm(chain(1000n, [landed]).reader, x.operation, other)).rejects.toThrow('belongs to another send')
+  })
+  it('end the first when a different one of this page used its nonce', async () => {
+    const x = await lost(5); vi.setSystemTime(Date.now() + 600_000)
+    await x.reviewDroppedOperation(x.operation.id, true, async () => 'displaced')
+    await x.journalSubmission(different, () => {}, async () => other)
+    expect(await x.reconcileEvm(chain(1000n, [{ ...landed, input: '0x5678' }]).reader, x.operation)).toBe('resolved')
+    expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: other }); expect(x.operation.holder).toBeUndefined()
+  })
+  it('keep a sped-up one from being called cancelled because the user closed the other with its hash', async () => {
+    // Two on one nonce: the first was dismissed before the network showed it, the second was sped up.
+    const x = await lost(), spedUp = '0x' + 'dd'.repeat(32), mined = chain(1000n, [{ hash: spedUp, nonce: 5, at: 900n, input: '0x5678' }]).reader
+    vi.setSystemTime(Date.now() + 600_000); await x.reviewDroppedOperation(x.operation.id, true, async () => 'missing')
+    await x.journalSubmission(different, () => {}, async () => other); const second = x.operations.entries[1]
+    for (const operation of [x.operation, second]) x.noteNonce(operation.id, 5)
+    await x.reviewAlteredOperation(x.operation.id, true, (o) => x.reconcileEvm(mined, o)); expect(x.operation).toMatchObject({ state: 'replaced', replacedBy: spedUp })
+    expect(await x.reconcileEvm(mined, second)).toBe('resolved'); expect(second).toMatchObject({ state: 'confirmed', replacedBy: spedUp })
   })
   it('count once when a later one used the nonce of the first', async () => {
     const x = await twins(5)
@@ -305,7 +394,7 @@ describe('dismissing a send the network lost', () => {
     expect(() => there.beginOperation(different)).toThrow('unconfirmed'); expect(there.dismissed(other_)).toBe(false)
     expect(here.held()).toBe(true); expect(JSON.parse(storage.get('bridge.operations.v1')!)).toHaveLength(1)
     // Dropped once more: the later look counts, in both.
-    await here.reviewDroppedOperation(here.operation.id, true, async () => 'missing'); expect(here.held()).toBe(false)
+    await here.reviewDroppedOperation(here.operation.id, true, async () => 'displaced'); expect(here.held()).toBe(false)
     expect(there.beginOperation(different).state).toBe('awaiting-wallet')
   })
   it('keeps what the check found instead of the dismissal', async () => {
@@ -337,7 +426,7 @@ describe('the journal keeps replacements honest', () => {
     expect(x.operation).toMatchObject({ nonce: 5, state: 'unknown' })
   })
   it.each([{ nonce: -1 }, { nonce: 1.5 }, { state: 'replaced' }, { replacedBy: other }, { droppedAt: 1 }, { seenAt: 1 },
-    { alteredAt: 2_000_000_000 }, { state: 'replaced', alteredAt: 1 }, { state: 'replaced', alteredAt: 2_000_000_000, replacedBy: other }])('reads a malformed record as unreadable: %o', async (change) => {
+    { alteredAt: 2_000_000_000 }, { state: 'replaced', alteredAt: 1 }, { state: 'replaced', alteredAt: 2_000_000_000, replacedBy: hash }, { holder: hash }, { holder: '0x12' }])('reads a malformed record as unreadable: %o', async (change) => {
     const x = await lost(5)
     const stored = JSON.parse(storage.get('bridge.operations.v1')!)
     storage.set('bridge.operations.v1', JSON.stringify([{ ...stored[0], ...change }]))

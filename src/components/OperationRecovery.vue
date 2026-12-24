@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Download } from '@lucide/vue'
 import StatusChip from './StatusChip.vue'
-import { operations, dismissed, droppable, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
+import { operations, dismissed, droppable, needsLook, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
 import type { EvmOutcome } from '../state/reconcile.ts'
 import { api, node } from '../state/zenon.ts'
 import { readClient } from '../evm/client.ts'
@@ -45,7 +45,10 @@ const ENDED: Record<string, { tone: Tone; label: string }> = {
   replaced: { tone: 'dim', label: 'Cancelled' },
 }
 // Mined, that is final: said without being asked, and it stays said.
-const altered = (o: Operation) => outcomes.value[o.id] === 'altered' || activity.checks[o.id] === 'altered'
+const mined = (o: Operation) => [outcomes.value[o.id], activity.checks[o.id]].find(needsLook)
+const altered = (o: Operation) => !!mined(o)
+// What to look at: the transaction under the send's own hash, or the one that took its place.
+const linked = (o: Operation) => (mined(o) === 'superseded' && o.holder) || o.hash
 const stateOf = (o: Operation) => altered(o) ? CHANGED : STATE[o.state] ?? { tone: 'dim' as Tone, label: o.state }
 const FOUND: Record<Exclude<EvmOutcome, 'resolved'>, string> = {
   pending: 'Not confirmed yet. Check again later.',
@@ -53,21 +56,24 @@ const FOUND: Record<Exclude<EvmOutcome, 'resolved'>, string> = {
   displaced: 'Another transaction took its place. Paste that hash.',
   missing: "The network doesn't have it. Paste the new hash if your wallet shows one.",
   altered: 'Your wallet sent different details. Look at the transaction, then close this.',
+  superseded: 'Your wallet sent something else in its place. Look at the transaction, then close this.',
   unsure: "This RPC can't say. Connect the wallet you sent it with and check again.",
 }
 const TICK = { altered: 'I checked what this transaction did', dropped: 'My wallet shows it failed, cancelled or replaced', hashless: "Not in my wallet's pending or history" }
 const tickOf = (o: Operation) => TICK[!o.hash ? 'hashless' : altered(o) ? 'altered' : 'dropped']
+// A tick is for the statement it stood next to, not for the one a check puts in its place.
+const tickKey = (o: Operation) => `${o.id} ${tickOf(o)}`
 const reader = (o: Operation) => readClient(o.chainId, walletForReads())
 const landed = (o: Operation) => o.replacedBy ?? o.hash!
-const canReview = (o: Operation) => !dismissed(o) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && (altered(o) || droppable(outcomes.value[o.id])) : o.state === 'unknown')
+const canReview = (o: Operation) => (altered(o) || !dismissed(o)) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && (altered(o) || droppable(outcomes.value[o.id])) : o.state === 'unknown')
 const reviewIn = (o: Operation) => altered(o) ? 0 : o.createdAt + (o.hash ? DROPPED_REVIEW_DELAY_SECONDS : UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
 
 async function review(operation: Operation) {
   busy.value[operation.id] = true
   try {
-    const sure = acknowledged.value[operation.id] === true
+    const sure = acknowledged.value[tickKey(operation)] === true
     if (operation.hash) {
-      const { reconcileEvm } = await import('../state/reconcile.ts'), check = (o: Operation) => reconcileEvm(reader(o), o)
+      const { reconcileEvm } = await import('../state/reconcile.ts'), check = async (o: Operation) => (outcomes.value[o.id] = await reconcileEvm(reader(o), o))
       if (altered(operation)) { await reviewAlteredOperation(operation.id, sure, check); return void await refreshActivity() }
       await reviewDroppedOperation(operation.id, sure, check)
     } else await reviewHashlessOperation(operation.id, sure)
@@ -129,21 +135,21 @@ function exportAndReset() {
         <span class="text-dim">{{ chainOf(operation) }}</span>
         <StatusChip v-bind="stateOf(operation)" />
       </div>
-      <a v-if="operation.source === 'evm' && operation.hash && evmTxUrl(operation.chainId, operation.hash)" :href="evmTxUrl(operation.chainId, operation.hash)" target="_blank" rel="noopener" class="mono break-all text-xs text-soft hover:text-fg">{{ operation.hash }}</a>
-      <code v-else-if="operation.hash" class="break-all text-xs text-soft">{{ operation.hash }}</code>
+      <a v-if="operation.source === 'evm' && operation.hash && evmTxUrl(operation.chainId, linked(operation)!)" :href="evmTxUrl(operation.chainId, linked(operation)!)" target="_blank" rel="noopener" class="mono break-all text-xs text-soft hover:text-fg">{{ linked(operation) }}</a>
+      <code v-else-if="operation.hash" class="break-all text-xs text-soft">{{ linked(operation) }}</code>
       <label v-if="operation.state !== 'mismatch' && !altered(operation) && (!operation.hash || operation.source === 'evm')" class="grid gap-1 text-sm"><span class="text-dim">{{ operation.hash ? 'New hash, if you sped it up or cancelled it' : 'Transaction hash, if your wallet shows one' }}</span><input v-model="hashes[operation.id]" class="field mono text-xs" autocomplete="off" spellcheck="false" :disabled="operation.state === 'awaiting-wallet' || busy[operation.id]" /></label>
       <div v-if="operation.state !== 'mismatch' && !altered(operation)" class="flex flex-wrap gap-2">
         <button class="btn btn-sm" :disabled="operation.state === 'awaiting-wallet' || busy[operation.id]" @click="reconcile(operation)">{{ busy[operation.id] ? 'Checking' : 'Check' }}</button>
       </div>
       <p v-if="operation.state === 'mismatch'" class="text-sm text-danger">Wallet sent different details. Contact wallet support.</p>
-      <p v-else-if="altered(operation)" class="text-sm text-warn" role="status">{{ FOUND.altered }}</p>
+      <p v-else-if="altered(operation)" class="text-sm text-warn" role="status">{{ FOUND[mined(operation) === 'superseded' ? 'superseded' : 'altered'] }}</p>
       <div v-if="canReview(operation)" class="grid gap-2 text-sm" data-testid="hashless-review">
-        <label class="flex items-start gap-2"><input v-model="acknowledged[operation.id]" type="checkbox" :disabled="busy[operation.id]" data-testid="hashless-review-ack" class="mt-0.5 accent-[var(--znn)]" /><span>{{ tickOf(operation) }}</span></label>
-        <button class="btn btn-sm justify-self-start" data-testid="hashless-review-action" :disabled="!acknowledged[operation.id] || busy[operation.id] || reviewIn(operation) > 0" @click="review(operation)">
+        <label class="flex items-start gap-2"><input v-model="acknowledged[tickKey(operation)]" type="checkbox" :disabled="busy[operation.id]" data-testid="hashless-review-ack" class="mt-0.5 accent-[var(--znn)]" /><span>{{ tickOf(operation) }}</span></label>
+        <button class="btn btn-sm justify-self-start" data-testid="hashless-review-action" :disabled="!acknowledged[tickKey(operation)] || busy[operation.id] || reviewIn(operation) > 0" @click="review(operation)">
           {{ reviewIn(operation) > 0 ? `Dismiss in ${duration(reviewIn(operation))}` : altered(operation) ? 'Close' : 'Dismiss' }}
         </button>
       </div>
-      <p v-if="dismissed(operation) && !messages[operation.id]" class="text-sm text-soft">Dismissed. The same send stays blocked.</p>
+      <p v-if="dismissed(operation) && !messages[operation.id] && !altered(operation)" class="text-sm text-soft">Dismissed. The same send stays blocked.</p>
       <p v-if="messages[operation.id] && !altered(operation)" class="text-sm text-soft" role="status">{{ messages[operation.id] }}</p>
     </div>
   </section>

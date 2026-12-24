@@ -77,7 +77,7 @@ sequenceDiagram
 | In wallet | `awaiting-wallet` | The wallet prompt is open | The wallet's reply |
 | No reply | `unknown` | The outcome is not known | Check with the hash, or Dismiss after a minute when there is none |
 | Sent | `submitted` | The hash is known, the receipt is not | Check, or proof that another transaction took its place |
-| Changed | as before | The transaction under that hash is mined, with other details than the page asked for | You, once you have looked at it |
+| Changed | as before | The transaction under that hash, or the one that took its place, is mined with other details than the page asked for | You, once you have looked at it |
 | Differs | `mismatch` | Syrius answered with another block than the page asked for | Nothing in the page: wallet support and a maintainer |
 
 Confirmed, reverted, declined and cancelled sends leave the list. An approval must also
@@ -97,11 +97,16 @@ absence proves nothing, and one that is merely pending stays held.
 |---|---|---|
 | Makes the same call and succeeds | Confirmed, under the new hash | `confirmed` |
 | Makes the same call and reverts | Reverted | `reverted` |
-| Does anything else, a cancel included | Cancelled; the same send may be made again | `replaced` |
+| Is a cancel, an empty transaction, or another send of this page | Cancelled; the same send may be made again | `replaced` |
+| Does anything else | Changed: held until [you have looked at it](#when-the-wallet-changed-it) | as before, then `replaced` |
 
-Each keeps the original hash and names the new one (`replacedBy`). The account
-is free again. Activity shows the new hash under **Changed in your wallet**
-for a week, and an unwrap's row moves to it.
+The last row is there because the wallet may have changed the send before it
+went out, and then sped that up. Such a transaction did land. It is not the one
+the page asked for, and it is not a cancel either.
+
+Once settled or closed, each keeps the original hash and names the new one
+(`replacedBy`), and the account is free again. Activity shows the new hash under
+**Changed in your wallet** for a week, and an unwrap's row moves to it.
 
 The page notes the original's nonce while the network still has the
 transaction, and looks for the new one on every refresh, so this usually needs
@@ -110,7 +115,7 @@ nothing from you. When it doesn't settle by itself, **Check** says why:
 | Check says | Means | What to do |
 |---|---|---|
 | Not confirmed yet | The network has it | Wait |
-| The network dropped it, but it can still land | Its nonce is unused | Cancel it in the wallet, or send anything else from that account there |
+| The network dropped it, but it can still land | Its nonce is unused | Cancel it in the wallet. Anything else you send from that account there settles it too, once you have looked at it |
 | Another transaction took its place | The nonce is used, but the RPC no longer keeps the state that says by what (about 20 minutes on the default Ethereum RPC) | Paste the new hash |
 | The network doesn't have it | The page never saw its nonce: it went through a private relay, or was sent before the page noted nonces | Paste the new hash. It counts when it makes the same call, was mined after this one was sent and is not another send of this page |
 | This RPC can't say | It refused to look the hash up, as BNB Chain's default one does with a hash it doesn't know | Connect the wallet that sent it: the page then asks the wallet's RPC |
@@ -128,15 +133,20 @@ account may send through a relayer. The transaction then has the hash the
 wallet gave the page, but not the calldata, contract, amount or account the
 page asked for. While it is pending it is held like any other. Once it is
 mined, on a canonical block with two confirmations, Activity says **Your wallet
-sent different details** and links it.
+sent different details** and links it. When you also sped it up, another hash
+took its place: Activity then says **Your wallet sent something else in its
+place** and links that one.
 
 The page does not close such a send by itself, because what came of it is for
 you to see. Look at the transaction, tick **I checked what this transaction
 did** and press **Close**. There is nothing to wait for: a mined transaction
 has used up that wallet request, and what the page asked for never became one.
 That is also why the same send may be made again, which is the way on when an
-approval came out too low. The record is stored as `replaced` with the time you
-closed it (`alteredAt`).
+approval came out too low. The one exception: when the page never saw the
+original on the network, it can't tell that a new hash with other details took
+its place. Then only **Dismiss** is left, and the identical send stays held back;
+choose another amount. The record is stored as `replaced` with the time you
+closed it (`alteredAt`), and the new hash if there was one (`replacedBy`).
 
 An unwrap's row then ends as **Changed**, unless the receipt holds that very
 unwrap, as a relayed one does: then it goes on.

@@ -32,7 +32,7 @@ export async function successfulReceipt(reader: PublicClient, chainId: number, h
       await new Promise((resolve) => setTimeout(resolve, 3000))
       outcome = await check()
     }
-    if (outcome === 'altered') throw new Error('Your wallet changed the details. Check Activity.')
+    if (outcome === 'altered' || outcome === 'superseded') throw new Error('Your wallet changed the details. Check Activity.')
     if (outcome !== 'resolved') throw new Error('Original receipt is not yet confirmed on the canonical chain')
     if (operation.state === 'replaced') throw new Error('Cancelled or replaced in your wallet')
     if (receipt.status !== 'success' || operation.state !== 'confirmed') {
