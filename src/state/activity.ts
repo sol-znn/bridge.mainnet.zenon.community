@@ -126,15 +126,51 @@ function load(): LocalRecord[] {
   }
 }
 
+/** One send, in whichever tab it was written down. An unwrap goes without its hash: sped up in the wallet, it gets another one. */
+const sendOf = (r: LocalRecord) => r.kind === 'wrap' ? r.id : JSON.stringify([r.chainId, r.from, r.toAddress, r.tokenAddress, r.amount, r.createdAt])
+const hashOf = (r: LocalRecord) => r.kind === 'wrap' ? r.id : r.txHash
+
+/**
+ * This tab's rows with the ones other tabs have written down since, newest
+ * first. What another tab found out about a row is taken over. Null when the
+ * stored rows can't be read, and then they are left as they are.
+ */
+function withStored(): LocalRecord[] | null {
+  const raw: unknown = JSON.parse(localStorage.getItem(KEY) || '[]')
+  if (!Array.isArray(raw) || raw.length > 10_000 || !raw.every(validLocal)) return null
+  const own = new Map(activity.local.map((r) => [sendOf(r), r])), added: LocalRecord[] = []
+  for (const theirs of raw as LocalRecord[]) {
+    const mine = own.get(sendOf(theirs))
+    if (!mine) added.push(theirs)
+    else if (hashOf(mine).toLowerCase() === hashOf(theirs).toLowerCase()) Object.assign(mine, { ...theirs, ...mine })
+  }
+  return added.length ? [...activity.local, ...added].sort((a, b) => b.createdAt - a.createdAt) : activity.local
+}
+
 function save() {
   if (localStorageProblem) { activity.storageError = localStorageProblem; return }
   try {
-    const retained = activity.local.filter((r) => !r.terminal).concat(activity.local.filter((r) => r.terminal).slice(0, 200))
+    const rows = withStored()
+    if (!rows) { activity.storageError = 'Saved rows are unreadable. Kept as they were.'; return }
+    const retained = rows.filter((r) => !r.terminal).concat(rows.filter((r) => r.terminal).slice(0, 200))
     localStorage.setItem(KEY, JSON.stringify(retained))
   } catch {
     activity.storageError = "Can't save rows. Keep your transaction hashes."
   }
 }
+
+// A transfer sent in another tab shows here too, and an address followed there.
+if (typeof window !== 'undefined') window.addEventListener?.('storage', (event) => {
+  if (event.key === WATCH_KEY) activity.watched = loadWatched()
+  else if (event.key !== KEY || localStorageProblem) return
+  else {
+    let rows: LocalRecord[] | null = null
+    try { rows = withStored() } catch { /* the next save says so */ }
+    if (!rows || rows === activity.local) return
+    activity.local = rows
+  }
+  void refreshActivity()
+})
 
 /** The records sent on the chain the node in use is on. */
 const localHere = () => activity.local.filter((r) => (r.znn ?? config.zenonChainId) === zenonChain())

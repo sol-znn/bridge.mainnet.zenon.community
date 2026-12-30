@@ -104,7 +104,8 @@ What the chain cannot say is skipped off the build's own chain: explorer links,
 the plasma bot and the Uniswap pool. An EVM chain the build has no RPC for is
 read through the connected EVM wallet once it is on that chain. Transfers
 remembered in the browser carry their Zenon chain identifier and show only on
-that chain.
+that chain. Tabs share them: a save joins what other tabs have written down
+since, and a transfer sent in one shows in the others.
 
 ## Orchestrator status
 
