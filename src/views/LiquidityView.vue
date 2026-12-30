@@ -10,7 +10,7 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import StatusChip from '../components/StatusChip.vue'
 import Terms from '../components/Terms.vue'
-import { bridge, routeByZts, nodeContext, READ_TTL_MS } from '../state/bridge.ts'
+import { bridge, configCurrent, routeByZts, nodeContext, READ_TTL_MS } from '../state/bridge.ts'
 import { api, node, syrius, sendBlock, connectSyrius, checkSyriusNetwork, onBuildChain, wrongZenonChain, zenonChainMismatch, nodeIsCurrent } from '../state/zenon.ts'
 import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { go, bridgePrefill } from '../state/router.ts'
@@ -123,7 +123,7 @@ const addBlocker = computed(() => {
   if (!evm.account) return 'Connect EVM wallet'
   if (evm.chainId !== poolChainId.value) return `Switch to ${evmChain(poolChainId.value).name}`
   if (operations.error || unresolvedOperation('evm', poolChainId.value, evm.account)) return 'Check Activity first'
-  if (!pool.value || !wznn.value || !bridge.loaded || !balances.value || !reserves.value || !poolReadAt.value || poolError.value || Date.now() - poolReadAt.value > READ_TTL_MS) return 'Pool data unavailable'
+  if (!pool.value || !wznn.value || !configCurrent() || !balances.value || !reserves.value || !poolReadAt.value || poolError.value || Date.now() - poolReadAt.value > READ_TTL_MS) return 'Pool data unavailable'
   if (!znnAmount.value) return 'Enter an amount'
   if (!ethAmount.value || !lpOut.value) return 'Amount too small'
   if (balances.value && znnAmount.value > balances.value.znn) return 'Not enough wZNN'
@@ -141,7 +141,7 @@ async function addLiquidity() {
   const account = evm.account!, provider = evm.selected!.provider, chainId = poolChainId.value, context = poolContext()
   const amount = znnAmount.value!, ether = ethAmount.value, keep = BigInt(Math.round((100 - slippage.value) * 100)), approval = needsApprove.value
   const guard = () => {
-    if (!mounted || context !== poolContext() || provider !== evm.selected?.provider || !bridge.loaded || Date.now() - poolReadAt.value > READ_TTL_MS) throw new Error('Changed before sending. Try again.')
+    if (!mounted || context !== poolContext() || provider !== evm.selected?.provider || !configCurrent() || Date.now() - poolReadAt.value > READ_TTL_MS) throw new Error('Changed before sending. Try again.')
   }
   adding.value = true
   try {

@@ -84,7 +84,7 @@ describe('EVM session changes and pending chain ownership', () => {
     await s.connectEvm(f.wallet); await s.ensureChain(1)
     await expect(s.ensureChain(56)).rejects.toThrow('Switch your wallet')
     f.provider.request.mockImplementation(async ({ method }: any) => method === 'eth_chainId' ? '0x38' : undefined)
-    await s.ensureChain(56); expect(s.evm.chainId).toBe(56); expect(s.walletForReads()?.provider).toBe(f.provider)
+    await s.ensureChain(56); expect(s.evm.chainId).toBe(56); expect(s.walletForReads()).toEqual({ provider: f.provider, chainId: 56, limitMs: 10_000 })
     f.handlers.disconnect(); expect(s.evm.account).toBeNull()
   })
   it('never binds a stale silent reconnect over a newer explicit connection', async () => {

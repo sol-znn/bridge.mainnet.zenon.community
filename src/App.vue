@@ -10,7 +10,7 @@ import zenonMark from './assets/zenon.svg'
 import { route, NAV, go, type Route } from './state/router.ts'
 import { theme, toggleTheme } from './state/theme.ts'
 import { node, syrius, zenonChainMismatch, hostOf, chainId, networkLabel, requestWalletNode, walletNode, checkSyriusNetwork } from './state/zenon.ts'
-import { bridge, bridgeDown, transferBlocker } from './state/bridge.ts'
+import { bridge, bridgeDown, stillChecking, transferBlocker } from './state/bridge.ts'
 import { referrer, clearReferral } from './state/referral.ts'
 import { actionCount } from './state/activity.ts'
 import { toasts, dismiss } from './state/toasts.ts'
@@ -98,6 +98,7 @@ const swapping = computed(() => route.value === 'bridge' && mode.value === 'swap
 // One down state, said once. The header chip links to Status, which has the
 // detail, so the banner carries only what it means for a send.
 const downBanner = computed(() => {
+  if (stillChecking()) return null
   const blocker = transferBlocker()
   if (blocker && !['Bridge is unavailable', 'Bridge is paused'].includes(blocker)) return { title: blocker + '.', body: '' }
   if (bridge.info?.halted) return { title: 'Bridge is halted.', body: 'Transfers are paused.' }
@@ -111,7 +112,8 @@ const downBanner = computed(() => {
 const status = computed(() => {
   const h = bridge.health
   const blocker = transferBlocker()
-  if (blocker && !['Bridge is unavailable', 'Bridge is paused'].includes(blocker)) return { tone: 'dim' as const, label: 'Unavailable', spin: !bridge.loaded }
+  if (stillChecking()) return { tone: 'dim' as const, label: 'Checking', spin: true }
+  if (blocker && !['Bridge is unavailable', 'Bridge is paused'].includes(blocker)) return { tone: 'dim' as const, label: 'Unavailable', spin: false }
   if (h) return { tone: h.tone, label: h.label, spin: false }
   if (bridge.info?.halted) return { tone: 'danger' as const, label: 'Halted', spin: false }
   if (bridge.info?.allowKeyGen) return { tone: 'warn' as const, label: 'Key generation', spin: false }
@@ -124,7 +126,7 @@ const status = computed(() => {
     <Starfield />
     <header class="bar sticky top-0 z-30">
       <div class="mx-auto flex h-[72px] max-w-6xl items-center gap-2 px-4 md:gap-5 md:px-8">
-        <a href="#/" class="brand" @click.prevent="go('bridge')">
+        <a href="#/" class="brand" aria-label="Bridge home" @click.prevent="go('bridge')">
           <img :src="zenonMark" width="30" height="30" alt="" />
           <span class="hidden text-[19px] font-semibold tracking-tight md:inline">Bridge</span>
         </a>

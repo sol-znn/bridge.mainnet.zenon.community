@@ -26,6 +26,9 @@ not sign. Do not clear saved history to get around that.
 - **Swap delivery.** A confirmed swap proves the source transaction. The
   router's calldata and the result on the receiving chain are trusted, not
   checked.
+- **Stuck unwraps, all of them.** Status lists EVM transfers that never
+  reached Zenon only as far back as the EVM RPC keeps logs, and says how far
+  that was ([ARCHITECTURE](ARCHITECTURE.md#orchestrator-status)).
 - **Other networks.** A node switch reads that network's bridge, but sends
   still need a verified matching EVM route. Explorers, the plasma bot and the
   liquidity settings belong to the build's chain only.

@@ -19,7 +19,7 @@ import TokenIcon from '../components/TokenIcon.vue'
 import Amount from '../components/Amount.vue'
 import Modal from '../components/Modal.vue'
 import Terms from '../components/Terms.vue'
-import { bridge, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
+import { bridge, momentumSeconds, stillChecking, transferBlocker, transferHealthWarning, nodeContext, type Route } from '../state/bridge.ts'
 import { api, node, syrius, sendBlock, connectSyrius, checkSyriusNetwork, wrongZenonChain, zenonChainMismatch, onBuildChain, SYRIUS_RELEASES } from '../state/zenon.ts'
 import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { referrer } from '../state/referral.ts'
@@ -487,12 +487,11 @@ const estimate = computed(() => {
   const r = route.value
   const o = bridge.orch
   if (!r || !o) return null
-  const momentumSeconds = Math.max(node.rate, o.estimatedMomentumTime || 10)
   const e =
     dir.value === 'wrap'
       ? wrapEstimate({
           confirmationsToFinality: o.confirmationsToFinality,
-          momentumSeconds,
+          momentumSeconds: momentumSeconds(),
           evmRedeemDelayBlocks: Number(r.evmInfo?.redeemDelay ?? 0n),
           evmBlockSeconds: evmNet.value?.blockTime ?? 12,
         })
@@ -500,7 +499,7 @@ const estimate = computed(() => {
           evmConfirmations: evmNet.value?.confirmations ?? 0,
           evmBlockSeconds: evmNet.value?.blockTime ?? 12,
           redeemDelayMomentums: r.pair.redeemDelay,
-          momentumSeconds,
+          momentumSeconds: momentumSeconds(),
         })
   return e.seconds
 })
@@ -601,7 +600,7 @@ const blocker = computed<string>(() => {
   // The banner's word, so the page says one thing about the same state.
   if (safety === 'Bridge is unavailable' && bridge.health?.state === 'down') return 'Bridge is stalled'
   if (safety === 'Bridge is paused') return bridge.info?.halted ? 'Bridge is halted' : 'New key in progress'
-  if (safety) return safety
+  if (safety) return stillChecking() ? 'Loading' : safety
   if (balance.value === null || dir.value === 'unwrap' && allowance.value === null) return 'Balance unavailable'
   return ''
 })
@@ -772,18 +771,22 @@ async function approveSwap() {
 // advisory; it does not authenticate a destination receipt or economic result.
 async function followSwap(hash: `0x${string}`, from: SwapAsset, to: SwapAsset, provider: Provider, walletProvider: NonNullable<typeof evm.selected>['provider']) {
   const cross = from.chainId !== to.chainId
-  const href = cross && provider === 'lifi' ? `${config.swap!.lifi.scan}${hash}` : evmTxUrl(from.chainId, hash)
-  const link = href ? { href, label: 'View' } : undefined
-  toast('Swap sent', 'wait', link)
+  const linkTo = (tx: string) => {
+    const href = cross && provider === 'lifi' ? `${config.swap!.lifi.scan}${tx}` : evmTxUrl(from.chainId, tx)
+    return href ? { href, label: 'View' } : undefined
+  }
+  toast('Swap sent', 'wait', linkTo(hash))
   try {
-    await successfulReceipt(readClient(from.chainId, { provider: walletProvider, chainId: from.chainId }), from.chainId, hash)
+    // Sped up in the wallet, it landed under another hash: the router knows that one.
+    const landed = (await successfulReceipt(readClient(from.chainId, { provider: walletProvider, chainId: from.chainId }), from.chainId, hash)).transactionHash
+    const link = linkTo(landed)
     if (!mounted) return
     if (cross) {
       let state = 'pending'
       for (let i = 0; i < 100 && state === 'pending' && mounted; i++) {
         await new Promise((r) => setTimeout(r, 6000))
         if (!mounted) return
-        state = await fetchStatus(config.swap!, provider, hash, from.chainId, to.chainId)
+        state = await fetchStatus(config.swap!, provider, landed, from.chainId, to.chainId)
       }
       if (state === 'failed') return toast('Swap failed', 'danger', link, TOAST_ERROR_MS)
       if (state === 'pending') return toast('Swap still in transit', 'wait', link, TOAST_ERROR_MS)
