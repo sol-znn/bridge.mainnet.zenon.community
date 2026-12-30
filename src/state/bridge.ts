@@ -21,6 +21,7 @@ import { assessHealth, isDown, type Health } from '../core/orchestrators.ts'
 import { mapLimit } from '../core/paging.ts'
 import { evmChain } from '../config.ts'
 import { publicKeyToAddress } from 'viem/accounts'
+import { momentumsToOpen } from '../core/halt.ts'
 import { fromBase64, toHex } from '../znn/primitives.ts'
 import type { ZenonApi } from '../znn/api.ts'
 
@@ -222,7 +223,7 @@ export function transferBlocker(route?: Route, direction?: 'wrap' | 'unwrap', se
   void node.tick
   if (!bridge.loaded || bridge.context !== nodeContext() || !bridge.readAt || Date.now() - bridge.readAt > READ_TTL_MS) return 'Bridge configuration unavailable'
   if (!nodeIsCurrent()) return 'Node is not current'
-  if (bridge.info?.halted || bridge.info?.allowKeyGen) return 'Bridge is paused'
+  if (bridge.info?.halted || bridge.info?.allowKeyGen || momentumsToOpen(bridge.info, node.height)) return 'Bridge is paused'
   if (route) {
     const net = bridge.evmNetworks[route.chainId]
     if (!net || net.error || net.halted !== false || !net.tssMatches || !route.zts || !route.evm || !route.evmInfo) return 'Destination configuration unavailable'

@@ -13,7 +13,9 @@ import { node, syrius, zenonChainMismatch, hostOf, chainId, networkLabel, reques
 import { bridge, bridgeDown, transferBlocker } from './state/bridge.ts'
 import { referrer, clearReferral } from './state/referral.ts'
 import { actionCount } from './state/activity.ts'
+import { reopening, reopensIn } from './state/pause.ts'
 import { toasts, dismiss } from './state/toasts.ts'
+import { duration } from './core/format.ts'
 import { config, zenonNetworkName } from './config.ts'
 import { mode, swapMessage } from './state/swap.ts'
 
@@ -101,6 +103,7 @@ const downBanner = computed(() => {
   const blocker = transferBlocker()
   if (blocker && !['Bridge is unavailable', 'Bridge is paused'].includes(blocker)) return { title: blocker + '.', body: '' }
   if (bridge.info?.halted) return { title: 'Bridge is halted.', body: 'Transfers are paused.' }
+  if (reopening()) return { title: `Bridge reopens in ~${duration(reopensIn())}.`, body: 'Transfers are paused.' }
   if (bridge.info?.allowKeyGen) return { title: 'New key in progress.', body: 'Transfers wait.' }
   if (bridge.health?.state === 'down') return { title: 'Bridge is stalled.', body: config.swap ? 'Swaps still work.' : '' }
   if (bridge.health?.message && bridgeDown()) return { title: bridge.health.message, body: '' }
@@ -110,6 +113,8 @@ const downBanner = computed(() => {
 // the scan of orchestrator blocks has finished.
 const status = computed(() => {
   const h = bridge.health
+  // Whether the orchestrators sign says nothing about a contract that refuses their calls.
+  if (h && !bridge.healthError && reopening()) return { tone: 'warn' as const, label: 'Reopening', spin: false }
   const blocker = transferBlocker()
   if (blocker && !['Bridge is unavailable', 'Bridge is paused'].includes(blocker)) return { tone: 'dim' as const, label: 'Unavailable', spin: !bridge.loaded }
   if (h) return { tone: h.tone, label: h.label, spin: false }

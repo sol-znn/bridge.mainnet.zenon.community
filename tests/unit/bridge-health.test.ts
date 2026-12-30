@@ -1,4 +1,4 @@
-// What the page makes of the bridge from the node's raw answers.
+// What the page makes of the bridge from the node's raw answers, and of the time after a halt.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { publicKeyToAddress } from 'viem/accounts'
@@ -36,7 +36,7 @@ async function read(height = 100) {
   api.value = new ZenonApi({ call: async (method: string) => { if (!answers[method]) throw new Error(method); return answers[method]() }, callOrNull: async () => token } as any)
   Object.assign(node, { chainId: 1, conn: 'open', timestamp: seconds(), height })
   const state = await import('../../src/state/bridge.ts'); await state.loadBridge(); await state.loadHealth()
-  return { ...state, node, blocked: () => state.transferBlocker(state.bridge.routes[0], 'wrap') }
+  return { ...state, ...await import('../../src/state/pause.ts'), node, blocked: () => state.transferBlocker(state.bridge.routes[0], 'wrap') }
 }
 
 describe('health read from the node', () => {
@@ -62,5 +62,23 @@ describe('health read from the node', () => {
     const x = await read(); expect(x.bridge.health).toMatchObject({ state: 'idle', lastAction: null, orchestrators: [{ producer: other, name: null }] })
     calls.push(call(producer, sign, seconds() - 60)); await x.loadHealth()
     expect(x.bridge.health).toMatchObject({ state: 'online', lastAction: { producer } })
+  })
+})
+
+describe('after a halt', () => {
+  it('stays paused until the contract takes calls again, and says for how long', async () => {
+    info = { unhaltedAt: 90, unhaltDurationInMomentums: 2160 }
+    const x = await read(100)
+    expect(x.blocked()).toBe('Bridge is paused'); expect(x.transferBlocker(x.bridge.routes[0], 'unwrap', true)).toBe('Bridge is paused')
+    expect(x.reopening()).toBe(true); expect(x.zenonRefuses()).toBe(true); expect(x.reopensIn()).toBe(21_510)
+    // go-zenon refuses up to and including the last momentum of the window.
+    x.node.height = 2250; expect(x.reopensIn()).toBe(10); expect(x.blocked()).toBe('Bridge is paused')
+    x.node.height = 2251; expect(x.reopening()).toBe(false); expect(x.reopensIn()).toBe(0); expect(x.zenonRefuses()).toBe(false); expect(x.blocked()).toBe('')
+  })
+  it('is not mistaken for it when it was never halted, still is, or before the node has said how far it is', async () => {
+    expect((await read()).reopening()).toBe(false)
+    info = { unhaltedAt: 90, unhaltDurationInMomentums: 2160 }; const early = await read(0); expect(early.reopening()).toBe(false); expect(early.reopensIn()).toBe(0)
+    info = { halted: true, unhaltedAt: 90, unhaltDurationInMomentums: 2160 }
+    const x = await read(); expect(x.reopening()).toBe(false); expect(x.zenonRefuses()).toBe(true); expect(x.blocked()).toBe('Bridge is paused')
   })
 })

@@ -25,6 +25,7 @@ import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { referrer } from '../state/referral.ts'
 import { remember } from '../state/activity.ts'
 import { accepted } from '../state/ack.ts'
+import { reopening, reopensIn } from '../state/pause.ts'
 import { go, bridgePrefill } from '../state/router.ts'
 import { mode, checkSwap, type Mode } from '../state/swap.ts'
 import { toast, toastError, TOAST_ERROR_MS } from '../state/toasts.ts'
@@ -634,6 +635,7 @@ const blocker = computed<string>(() => {
   }
   const safety = transferBlocker(route.value!, dir.value === 'wrap' ? 'wrap' : 'unwrap', sendWhileDown.value)
   // The banner's word, so the page says one thing about the same state.
+  if (safety === 'Bridge is paused' && reopening()) return `Bridge reopens in ~${duration(reopensIn())}`
   if (safety === 'Bridge is unavailable' && bridge.health?.state === 'down') return 'Bridge is stalled'
   if (safety === 'Bridge is paused') return bridge.info?.halted ? 'Bridge is halted' : 'New key in progress'
   if (safety) return safety

@@ -12,6 +12,7 @@ import StatusChip from '../components/StatusChip.vue'
 import OperationRecovery from '../components/OperationRecovery.vue'
 import { activity, refreshActivity, setWatched, type Item } from '../state/activity.ts'
 import { bridge, bridgeDown, nodeContext, routeByZts } from '../state/bridge.ts'
+import { zenonRefuses } from '../state/pause.ts'
 import { evm, ensureChain } from '../state/evm.ts'
 import { syrius, sendBlock, connectSyrius, checkSyriusNetwork } from '../state/zenon.ts'
 import { toast, toastError } from '../state/toasts.ts'
@@ -71,7 +72,7 @@ function addWatch() {
 }
 
 async function redeemWrap(i: Item) {
-  const w = i.wrap!
+  let w = i.wrap!
   const net = bridge.networks.find((n) => n.chainId === w.chainId)
   if (!net || !evm.selected || !evm.account) return void (evm.pickerOpen = true)
   activity.busy[i.key] = true
@@ -116,6 +117,7 @@ async function redeemWrap(i: Item) {
 
 async function redeemUnwrap(i: Item) {
   const u = i.unwrap!
+  if (zenonRefuses()) return toast('Zenon refuses redeems while the bridge is paused', 'warn')
   if (!syrius.address) {
     try {
       await connectSyrius()

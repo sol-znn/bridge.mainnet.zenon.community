@@ -13,6 +13,7 @@ import { ACTIVE_WITHIN_S } from '../core/orchestrators.ts'
 import { ago, duration } from '../core/format.ts'
 import { config, evmAddressUrl, evmChain } from '../config.ts'
 import type { LiquidityInfo } from '../znn/api.ts'
+import { reopening, reopensIn } from '../state/pause.ts'
 
 const totals = ref<{ wraps: number; unwraps: number } | null>(null)
 const fees = ref<Record<string, bigint>>({})
@@ -208,7 +209,7 @@ const delays = (momentums: number, evmBlocks: bigint | number | undefined, block
       <div class="panel p-4">
         <div class="label">Bridge</div>
         <div class="kpi">
-          <StatusChip v-if="bridge.info" v-bind="halted(bridge.info.halted)" />
+          <StatusChip v-if="bridge.info" v-bind="reopening() ? { tone: 'warn', label: `Reopens in ~${duration(reopensIn())}` } : halted(bridge.info.halted)" />
           <span v-else>–</span>
         </div>
         <div class="text-sm text-dim">Key nonce {{ bridge.info?.tssNonce ?? '–' }}{{ bridge.info?.allowKeyGen ? ' · new key open' : '' }}</div>

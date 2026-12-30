@@ -128,6 +128,10 @@ stalled". The form carries no second note. The Advanced "Send anyway" switch
 overrides only a health warning; halted contracts and configuration/identity
 guards still block writes. Thresholds are in `src/core/orchestrators.ts`.
 
+After a halt Zenon's contract goes on refusing every call for
+`unhaltDurationInMomentums`. That time counts as paused, on the form, in the
+banner and for redeems on Zenon, and the page says how long it still takes.
+
 ## Writes
 
 Every write is signed by the user's wallet.
