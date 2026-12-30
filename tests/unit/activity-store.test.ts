@@ -1,4 +1,4 @@
-// Activity's rows: two tabs that write them down.
+// Activity's rows: two tabs that write them down and wraps Zenon refused.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { publicKeyToAddress } from 'viem/accounts'
@@ -12,7 +12,7 @@ vi.mock('../../src/evm/client.ts', () => ({
     waitForTransactionReceipt: async () => { throw new Error('Timed out') }, getTransaction: async () => { throw new Error('none') }, getTransactionReceipt: async () => { throw new Error('none') } }),
   writeClient: () => ({ writeContract: async (call: any) => { mock.sent.push(call); return '0x' + 'cd'.repeat(32) } }),
 }))
-const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', eth = '0x' + '12'.repeat(20), account = '0x' + '56'.repeat(20), contract = '0xa98706106f7710d743186031be2245f33acea106' as const
+const zts = 'zts1znnxxxxxxxxxxxxx9z4ulx', eth = '0x' + '12'.repeat(20), account = '0x' + '56'.repeat(20), contract = '0xa98706106f7710d743186031be2245f33acea106' as const, BRIDGE = 'z1qxemdeddedxdrydgexxxxxxxxxxxxxxxmqgr0d'
 const bridgeOn: Record<number, `0x${string}`> = { 1: contract, 56: '0x7293e3ff2f1b5a1e1222a427166e8e83605beccf' }
 const from = formatAddress(Uint8Array.from([0, ...Array(19).fill(7)]))
 const key = Uint8Array.from([...Array(31).fill(0), 1]), pub = secp256k1.getPublicKey(key, false), tss = publicKeyToAddress(('0x' + toHex(pub)) as `0x${string}`)
@@ -69,8 +69,8 @@ describe('two tabs', () => {
   })
   it('take over what the other found out, and nothing older', async () => {
     storage.set(KEY, JSON.stringify([{ ...local(1), znn: 1 }])); const a = await tab(), b = await tab()
-    Object.assign(b.activity.local[0], { terminal: true }); b.remember(local(2)); a.remember(local(3))
-    expect(kept().find((r) => r.id === id(1))).toMatchObject({ terminal: true })
+    Object.assign(b.activity.local[0], { terminal: true, outcome: 'returned' }); b.remember(local(2)); a.remember(local(3))
+    expect(kept().find((r) => r.id === id(1))).toMatchObject({ terminal: true, outcome: 'returned' })
   })
   it('know an unwrap that got another hash from its wallet', async () => {
     const unwrap = { kind: 'unwrap', txHash: '0x' + 'ab'.repeat(32), logIndex: 4, chainId: 1, contract, from: account, toAddress: from, tokenAddress: eth, amount: '5', createdAt: 1_798_000_000, znn: 1 }
@@ -89,5 +89,26 @@ describe('two tabs', () => {
     storage.set(KEY, JSON.stringify(Array.from({ length: 200 }, (_, n) => ({ ...local(n + 10), znn: 1, terminal: true })))); const a = await tab()
     storage.set(KEY, JSON.stringify([{ ...local(500), znn: 1, terminal: true }, { ...local(1), znn: 1 }])); a.remember(local(2))
     const ids = kept().map((r) => r.id); expect(ids).toHaveLength(202); expect(ids.slice(0, 3)).toEqual([id(2), id(1), id(500)]); expect(ids).not.toContain(id(10))
+  })
+})
+
+describe('a wrap that is no request', () => {
+  const back = { toAddress: from, tokenStandard: zts, amount: '100' }
+  // As the node answers for a wrap that was refused on mainnet.
+  const refused = (more = {}) => ({ address: from, tokenStandard: zts, amount: '100', pairedAccountBlock: { address: BRIDGE, fromBlockHash: id(1), data: 'AAAAAAAAAAI=', confirmationDetail: { numConfirmations: 9 }, descendantBlocks: [back], ...more } })
+  async function shown(block: unknown) {
+    storage.set(KEY, JSON.stringify([{ ...local(1), znn: 1 }])); if (block) blocks[id(1)] = block
+    const a = await tab(); await a.refreshActivity(); return a
+  }
+  it('was refused and sent back, and says so for good', async () => {
+    const a = await shown(refused()); await a.refreshActivity()
+    expect(a.activity.items).toMatchObject([{ status: { state: 'failed', label: 'Refused and returned' } }]); expect(a.pendingCount()).toBe(0)
+    expect(kept()).toMatchObject([{ outcome: 'returned', terminal: true }]); blocks = {}
+    const later = await tab(); await later.refreshActivity(); expect(later.activity.items).toMatchObject([{ status: { label: 'Refused and returned' } }])
+  })
+  it.each([['is not on the chain yet', null], ['was not received yet', { address: from, tokenStandard: zts, amount: '100', pairedAccountBlock: null }], ['was received and accepted', refused({ data: 'AAAAAAAAAAE=', descendantBlocks: [] })],
+    ['is not final', refused({ confirmationDetail: null })], ['came back to somebody else', refused({ descendantBlocks: [{ ...back, toAddress: BRIDGE }] })], ['came back in part', refused({ descendantBlocks: [{ ...back, amount: '99' }] })],
+    ['was received by another contract', refused({ address: from })], ['can\'t be read', { pairedAccountBlock: 7 }]])('goes on confirming when it %s', async (_why, block) => {
+    const a = await shown(block); expect(a.activity).toMatchObject({ error: '', items: [{ status: { state: 'confirming' } }] }); expect(kept()[0]).not.toHaveProperty('outcome')
   })
 })

@@ -134,6 +134,8 @@ export interface Page<T> {
 }
 
 type Raw = Record<string, unknown>
+/** What a contract's receive block says of a call it refused: 2, in eight bytes. */
+const RECEIVE_FAILED = 'AAAAAAAAAAI='
 const big = v.amount
 function token(value: unknown): ZtsToken | null {
   if (value === null) return null
@@ -260,6 +262,19 @@ export class ZenonApi {
   async wrapById(id: string): Promise<WrapRequest | null> {
     const r = await this.c.callOrNull<Raw>('embedded.bridge.getWrapTokenRequestById', [id])
     return r ? wrap(r) : null
+  }
+
+  /**
+   * Whether the bridge contract refused a wrap and sent the amount back, as it
+   * does while it is halted. Its receive block then carries the status "failed"
+   * and the refund (go-zenon, vm.go rollbackEmbedded), and no request exists.
+   */
+  async wrapReturned(id: string): Promise<boolean> {
+    const send = await this.c.callOrNull<Raw>('ledger.getAccountBlockByHash', [id])
+    if (!send?.pairedAccountBlock) return false
+    const received = v.record(send.pairedAccountBlock)
+    return received.address === BRIDGE && v.hash(received.fromBlockHash) === id.toLowerCase() && !!received.confirmationDetail && received.data === RECEIVE_FAILED &&
+      v.list(received.descendantBlocks, true).map(v.record).some((back) => back.toAddress === send.address && back.tokenStandard === send.tokenStandard && big(back.amount) === big(send.amount))
   }
 
   async allWraps(pageIndex = 0, pageSize = 1): Promise<Page<WrapRequest>> {

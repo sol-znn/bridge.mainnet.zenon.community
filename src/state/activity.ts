@@ -27,6 +27,8 @@ export interface LocalWrap {
   id: string
   /** Zenon chain identifier; absent on records from before it was kept. */
   contract?: string
+  /** Zenon's bridge contract refused the wrap and sent the amount back. */
+  outcome?: 'returned'
   terminal?: boolean
   znn?: number
   chainId: number
@@ -218,7 +220,7 @@ function validLocal(value: unknown): value is LocalRecord {
   if (r.contract !== undefined && !isEvmRecipient(r.contract)) return false
   if (r.kind === 'wrap') {
     try { parseZts(r.tokenStandard) } catch { return false }
-    return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress)
+    return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress) && (r.outcome === undefined || r.outcome === 'returned')
   }
   return /^0x[0-9a-f]{64}$/i.test(r.txHash) && isEvmRecipient(r.from) && isAddress(r.toAddress) && isEvmRecipient(r.tokenAddress) &&
     (r.logIndex === undefined || Number.isSafeInteger(r.logIndex) && r.logIndex >= 0 && r.logIndex < 4_000_000_000)
@@ -262,6 +264,10 @@ export function refreshActivity(): Promise<void> {
         if (!current()) return
         if (r.kind === 'wrap' && !allWraps.some((w) => w.id === r.id)) {
           const exact = await a.wrapById(r.id)
+          if (!exact && !r.outcome && await wasReturned(() => a.wrapReturned(r.id)) && current()) {
+            const stored = activity.local.find((x) => x.kind === 'wrap' && x.id === r.id) as LocalWrap | undefined
+            if (stored) { stored.outcome = 'returned'; stored.terminal = true; save() }
+          }
           if (exact && exact.chainId === r.chainId && exact.toAddress.toLowerCase() === r.toAddress.toLowerCase()) allWraps.push(exact)
         } else if (r.kind === 'unwrap') {
           let logIndex = r.logIndex
@@ -311,6 +317,11 @@ export function refreshActivity(): Promise<void> {
   })()
   active = { key, promise }
   return promise
+}
+
+/** A wrap that Zenon has and that is no request. Without an answer it goes on waiting. */
+async function wasReturned(read: () => Promise<boolean>): Promise<boolean> {
+  try { return await read() } catch { return false }
 }
 
 function dedupe<T>(list: T[], key: (x: T) => string): T[] {
@@ -413,7 +424,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
         bonus: false,
         context: activity.context,
       sourceTx: r.id,
-        status: { state: 'confirming', label: 'Confirming', tone: 'wait' },
+        status: r.outcome === 'returned' ? { state: 'failed', label: 'Refused and returned', tone: 'warn' } : { state: 'confirming', label: 'Confirming', tone: 'wait' },
       })
     }
     if (r.kind === 'unwrap' && !unwraps.some((u) => u.transactionHash.replace(/^0x/, '') === r.txHash.replace(/^0x/, '').toLowerCase())) {

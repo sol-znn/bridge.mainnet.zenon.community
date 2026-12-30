@@ -107,6 +107,10 @@ remembered in the browser carry their Zenon chain identifier and show only on
 that chain. Tabs share them: a save joins what other tabs have written down
 since, and a transfer sent in one shows in the others.
 
+A wrap that Zenon's contract refused, as it does while the bridge is halted,
+never becomes a request. Its receive block says so and carries the amount back,
+and then the row reads "Refused and returned".
+
 ## Orchestrator status
 
 There is no public orchestrator monitor any more (status.bridge.zenon.community
