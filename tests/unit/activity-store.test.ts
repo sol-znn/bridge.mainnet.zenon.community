@@ -1,9 +1,10 @@
-// Activity's rows: two tabs that write them down and wraps Zenon refused.
+// Activity's rows: two tabs that write them down, wraps Zenon refused, and a redeem from a wallet on another chain.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { publicKeyToAddress } from 'viem/accounts'
 import { signTss, wrapMessage } from '../../e2e/lib/messages.ts'
 import { formatAddress, toBase64, toHex } from '../../src/znn/primitives.ts'
+import { openView } from './view.ts'
 
 const mock = vi.hoisted(() => ({ chainId: 1, sent: [] as any[], simulate: async () => ({}) as any }))
 vi.mock('../../src/evm/client.ts', () => ({
@@ -110,5 +111,51 @@ describe('a wrap that is no request', () => {
     ['is not final', refused({ confirmationDetail: null })], ['came back to somebody else', refused({ descendantBlocks: [{ ...back, toAddress: BRIDGE }] })], ['came back in part', refused({ descendantBlocks: [{ ...back, amount: '99' }] })],
     ['was received by another contract', refused({ address: from })], ['can\'t be read', { pairedAccountBlock: 7 }]])('goes on confirming when it %s', async (_why, block) => {
     const a = await shown(block); expect(a.activity).toMatchObject({ error: '', items: [{ status: { state: 'confirming' } }] }); expect(kept()[0]).not.toHaveProperty('outcome')
+  })
+})
+
+describe('redeeming from a wallet on another chain', () => {
+  async function opened() {
+    requests = [signed(1)]; const x = await tab(), toasts = (await import('../../src/state/toasts.ts')).toasts as any
+    const provider = { request: async ({ method, params }: any) => { if (method === 'wallet_switchEthereumChain') mock.chainId = Number(params[0].chainId); return method === 'eth_chainId' ? '0x' + mock.chainId.toString(16) : null } }
+    mock.chainId = 56; Object.assign(x.evm, { account, chainId: 56, selected: { info: { uuid: 'a', name: 'fixture' }, provider } })
+    const { effectScope } = await import('vue'), scope = effectScope(); scope.run(x.startActivity); await x.refreshActivity()
+    const view = await openView((await import('../../src/views/ActivityView.vue')).default); await view.settle()
+    return { ...x, toasts, view, provider, said: () => JSON.stringify(toasts.list ?? toasts), close: () => { view.close(); scope.stop() } }
+  }
+  it('switches the chain, reads the rows again and goes on to the wallet', async () => {
+    const x = await opened()
+    try {
+      expect(x.activity.items).toMatchObject([{ status: { state: 'redeem' } }]); await x.view.state.redeemWrap(x.activity.items[0])
+      expect(x.evm.chainId).toBe(1); expect(mock.sent).toHaveLength(1); expect(mock.sent[0]).toMatchObject({ functionName: 'redeem', account }); expect(Object.values(x.activity.busy)).toEqual([false])
+    } finally { x.close() }
+  })
+  it('goes on with the request as it is read then, not as it was', async () => {
+    const x = await opened()
+    try {
+      const request = x.provider.request, first = signed(1), row = x.activity.items[0]
+      // Read before it was signed for good: the same request with another signature.
+      row.wrap!.signature = toBase64(new Uint8Array(65)); x.provider.request = async (q: any) => { if (q.method === 'wallet_switchEthereumChain') requests = [first]; return request(q) }
+      await x.view.state.redeemWrap(row); expect(mock.sent).toHaveLength(1); expect(mock.sent[0].args[4].slice(2, 130)).toBe(toHex(Uint8Array.from(atob(first.signature), (c) => c.charCodeAt(0))).slice(0, 128))
+    } finally { x.close() }
+  })
+  it('sends nothing when the row has moved on meanwhile, or the wallet stays where it is', async () => {
+    const x = await opened()
+    try {
+      const row = x.activity.items[0], request = x.provider.request
+      x.provider.request = async (q: any) => { if (q.method === 'wallet_switchEthereumChain') requests = [{ ...signed(1), signature: '' }]; return request(q) }
+      await x.view.state.redeemWrap(row); expect(mock.sent).toHaveLength(0); expect(x.said()).toContain('moved on')
+      mock.chainId = 56; x.evm.chainId = 56; await x.refreshActivity()
+      x.provider.request = async (q: any) => { if (q.method === 'wallet_switchEthereumChain') throw Object.assign(new Error('User rejected'), { code: 4001 }); return request(q) }
+      await x.view.state.redeemWrap(x.activity.items[0]); expect(mock.sent).toHaveLength(0); expect(Object.values(x.activity.busy).every((b) => !b)).toBe(true)
+    } finally { x.close() }
+  })
+  it('is not turned away by a refresh of the same rows that runs meanwhile', async () => {
+    const x = await opened()
+    try {
+      mock.chainId = 1; x.evm.chainId = 1; await x.refreshActivity(); const row = x.activity.items[0]
+      mock.simulate = async () => { void x.refreshActivity(); return {} }
+      await x.view.state.redeemWrap(row); expect(mock.sent).toHaveLength(1)
+    } finally { x.close() }
   })
 })

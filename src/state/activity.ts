@@ -241,7 +241,8 @@ export function refreshActivity(): Promise<void> {
   if (activity.context !== key) { activity.items = []; activity.redeemBlocks = {}; activity.evmBlocks = {}; activity.loadedOnce = false }
   activity.context = key
   activity.loading = true
-  activity.readAt = 0
+  // The last read of the same rows stands, no longer than it did, until this one arrives or fails.
+  if (!activity.items.length) activity.readAt = 0
   const promise = (async () => {
     try {
       // Exact publication reconciliation does not depend on complete address
