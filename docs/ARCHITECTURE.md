@@ -115,7 +115,8 @@ is derived from the chain:
 - Orchestrators send `UpdateWrapRequest` and `UnwrapToken` from their pillar's
   producer address, rotating by request id. The bridge contract's receive
   blocks show who sent each one and when. Mapping producers to pillars gives
-  "seen signing".
+  "seen signing", and only calls from a pillar's producer count as a sign of
+  life.
 - `getAllUnsignedWrapTokenRequests` lists wraps without a signature. One past
   finality for six hours means the ceremony is not happening.
 

@@ -111,8 +111,10 @@ export function assessHealth(i: HealthInputs): Health {
     .sort((a, b) => b.ageSeconds - a.ageSeconds)
   const oldestWaitSeconds = waiting[0]?.ageSeconds ?? 0
 
+  // Only what a pillar's producer sent says that the orchestrators work. Without a list of pillars nobody can be told apart.
+  const known = Object.keys(i.pillarsByProducer).length ? i.blocks.filter((b) => Object.hasOwn(i.pillarsByProducer, b.address)) : i.blocks
   let lastAction: Health['lastAction'] = null
-  for (const b of i.blocks) {
+  for (const b of known) {
     const kind = b.selector === SELECTOR.updateWrapRequest ? 'sign' : b.selector === SELECTOR.unwrapToken ? 'unwrap' : null
     if (kind && (!lastAction || b.momentumTimestamp > lastAction.at)) {
       lastAction = { at: b.momentumTimestamp, kind, producer: b.address }
