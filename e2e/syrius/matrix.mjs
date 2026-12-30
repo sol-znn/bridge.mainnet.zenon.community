@@ -164,7 +164,7 @@ popup: ${(await textOf(popup)).replace(/\s+/g, ' ').slice(0, 300)}`)
 
   step = 'wrap'
   await page.type('input[aria-label="Amount"]', '2')
-  await page.waitForFunction(() => document.querySelector('[data-testid="bridge-action"]')?.textContent?.includes('Bridge to Anvil'), { timeout: 60000 }).catch(async (e) => {
+  await page.waitForFunction(() => /Bridge \S+ to Anvil/.test(document.querySelector('[data-testid="bridge-action"]')?.textContent ?? ''), { timeout: 60000 }).catch(async (e) => {
     throw new Error(`${e.message}: action reads ${await page.$eval('[data-testid="bridge-action"]', (b) => b.textContent)}`)
   })
   await click('[data-testid="bridge-action"]')

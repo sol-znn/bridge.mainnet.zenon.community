@@ -266,6 +266,15 @@ list, none of them a quote). If neither kind of swap has a router that
 answers, or only one kind has, a banner says so. A pair with no route reads
 "No route found" on the button.
 
+The form keeps the route that was picked, or that an amount was typed for,
+while that route is away: one failed read closes a route until the next
+refresh, and a node that reconnects empties the list. It shows the token as it
+was last read, the button says "Route unavailable" or the reason, and the route
+opens again by itself. Another route takes its place only while nothing was
+picked or typed, or when the node lists other routes altogether, which also
+clears the amount. The action button names the token it sends. A swap's chain is
+its source asset's and does not depend on the bridge's routes.
+
 What changes on the page for a swap: Syrius is not asked for, the bridge's
 terms are not asked for, the time shown is the quote's (seconds, not the
 bridge's half hour), the recipient is an EVM address and can still be a custom
