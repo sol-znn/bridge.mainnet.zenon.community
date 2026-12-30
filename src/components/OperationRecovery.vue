@@ -4,7 +4,7 @@ import { Download } from '@lucide/vue'
 import StatusChip from './StatusChip.vue'
 import { operations, dismissed, droppable, needsLook, repeatable, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
 import type { EvmOutcome } from '../state/reconcile.ts'
-import { api, node } from '../state/zenon.ts'
+import { api, node, nodeIsCurrent } from '../state/zenon.ts'
 import { readClient } from '../evm/client.ts'
 import { walletForReads } from '../state/evm.ts'
 import { nodeContext } from '../state/bridge.ts'
@@ -60,7 +60,7 @@ const FOUND: Record<Exclude<EvmOutcome, 'resolved'>, string> = {
   unsure: "This RPC can't say. Connect the wallet you sent it with and check again.",
 }
 const TICK = { altered: 'I checked what this transaction did', dropped: 'My wallet shows it failed, cancelled or replaced', hashless: "Not in my wallet's pending or history" }
-const tickOf = (o: Operation) => TICK[!o.hash ? 'hashless' : altered(o) ? 'altered' : 'dropped']
+const tickOf = (o: Operation) => TICK[!o.hash || o.source === 'zenon' ? 'hashless' : altered(o) ? 'altered' : 'dropped']
 // A tick is for the statement it stood next to, not for the one a check puts in its place.
 const tickKey = (o: Operation) => `${o.id} ${tickOf(o)}`
 const reader = (o: Operation) => readClient(o.chainId, walletForReads())
@@ -70,12 +70,19 @@ const landed = (o: Operation) => o.replacedBy ?? o.hash!
 const canReview = (o: Operation) => (altered(o) || !dismissed(o)) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && (altered(o) || droppable(outcomes.value[o.id])) : o.state === 'unknown')
 const reviewIn = (o: Operation) => altered(o) ? 0 : o.createdAt + (o.hash ? DROPPED_REVIEW_DELAY_SECONDS : UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
 
+/** Only a node that is up to date and on the send's own network can say that the network lacks it. */
+function zenonFor(o: Operation) {
+  if (o.chainId !== node.chainId || !nodeIsCurrent()) throw new Error('Connect to the Zenon network it was sent on')
+  return api.value
+}
+
 async function review(operation: Operation) {
   busy.value[operation.id] = true
   try {
     const sure = acknowledged.value[tickKey(operation)] === true
     if (operation.hash) {
-      const { reconcileEvm } = await import('../state/reconcile.ts'), check = async (o: Operation) => (outcomes.value[o.id] = await reconcileEvm(reader(o), o))
+      const { checkZenon, reconcileEvm } = await import('../state/reconcile.ts')
+      const check = async (o: Operation) => (outcomes.value[o.id] = o.source === 'zenon' ? await checkZenon(zenonFor(o), o) : await reconcileEvm(reader(o), o))
       if (altered(operation)) { await reviewAlteredOperation(operation.id, sure, check); return void refreshActivity() }
       await reviewDroppedOperation(operation.id, sure, check)
     } else await reviewHashlessOperation(operation.id, sure)
@@ -88,13 +95,13 @@ async function reconcile(operation: Operation) {
   const current = () => context === nodeContext() && a === api.value
   busy.value[operation.id] = true
   try {
-    const { reconcileEvm, reconcileReplacement, reconcileZenon } = await import('../state/reconcile.ts')
+    const { checkZenon, reconcileEvm, reconcileReplacement } = await import('../state/reconcile.ts')
     const typed = hashes.value[operation.id]?.trim(), hash = operation.hash ?? typed
     if (operation.state === 'mismatch') throw new Error('Wallet sent different details. Contact wallet support.')
     if (operation.source === 'zenon') {
-      if (operation.chainId !== node.chainId || node.conn !== 'open') throw new Error('Connect to the Zenon network it was sent on')
-      const resolved = await reconcileZenon(a, operation, hash, current)
-      messages.value[operation.id] = resolved ? 'Confirmed' : 'Not confirmed yet. Check again later.'
+      const outcome = await checkZenon(zenonFor(operation), operation, hash, current)
+      if (operation.hash) outcomes.value[operation.id] = outcome
+      messages.value[operation.id] = outcome === 'resolved' ? 'Confirmed' : outcome === 'missing' ? "This node doesn't have it. Look in your wallet's history." : FOUND.pending
     } else {
       const outcome = operation.hash && typed
         ? await reconcileReplacement(reader(operation), operation, typed, current)

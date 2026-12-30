@@ -5,22 +5,34 @@ import { computeBlockHash } from '../znn/block.ts'
 import { addressFromPublicKey, formatAddress, fromBase64, fromHex, toHex } from '../znn/primitives.ts'
 import { heldByAnother, noteHolder, noteNonce, noteSeen, updateOperation, validHash, type Operation } from './operations.ts'
 
-/** Exact original hash only. No address-history search, nonce discovery or replacement signing. */
-export async function reconcileZenon(a: ZenonApi, operation: Operation, hash = operation.hash, current: () => boolean = () => true): Promise<boolean> {
+/**
+ * Exact original hash only. No address-history search, nonce discovery or
+ * replacement signing. `missing` is what this node says: a block that never
+ * reached the network looks the same as one that has yet to reach the node.
+ * One it holds that is in no momentum yet is listed with its account only.
+ */
+export async function checkZenon(a: ZenonApi, operation: Operation, hash = operation.hash, current: () => boolean = () => true): Promise<'resolved' | 'pending' | 'missing'> {
   if (operation.source !== 'zenon' || operation.state === 'mismatch') throw new Error('Wallet sent different details. Contact wallet support.')
   if (!validHash('zenon', hash)) throw new Error('Paste the hash from your wallet')
   const block = await a.c.callOrNull<Parameters<typeof computeBlockHash>[0] & { hash: string; signature: string; publicKey: string; confirmationDetail?: { numConfirmations: number } }>('ledger.getAccountBlockByHash', [hash])
-  if (!block || !current()) return false
+  if (!current()) return 'pending'
+  if (!block) {
+    const waiting = await a.c.callOrNull<{ list: Array<{ hash?: unknown }> | null }>('ledger.getUnconfirmedBlocksByAddress', [operation.account, 0, 50])
+    return waiting?.list?.some((b) => String(b.hash).toLowerCase() === hash.toLowerCase()) ? 'pending' : 'missing'
+  }
   const payload = JSON.parse(operation.payload) as Record<string, unknown>
   const publicKey = fromBase64(block.publicKey)
   if (block.hash.toLowerCase() !== hash.toLowerCase() || toHex(computeBlockHash(block)) !== hash.toLowerCase() || block.chainIdentifier !== operation.chainId ||
     block.address !== operation.account || formatAddress(addressFromPublicKey(publicKey)) !== operation.account ||
     !ed25519.verify(fromBase64(block.signature), fromHex(hash), publicKey) ||
     Object.entries(payload).some(([key, value]) => String(block[key as keyof typeof block]) !== String(value))) throw new Error('That transaction is a different send')
-  if (!current()) return false
-  updateOperation(operation.id, { hash, state: (block.confirmationDetail?.numConfirmations ?? 0) > 0 ? 'confirmed' : 'submitted' })
-  return (block.confirmationDetail?.numConfirmations ?? 0) > 0
+  if (!current()) return 'pending'
+  const confirmed = (block.confirmationDetail?.numConfirmations ?? 0) > 0
+  updateOperation(operation.id, { hash, state: confirmed ? 'confirmed' : 'submitted' })
+  noteSeen(operation.id)
+  return confirmed ? 'resolved' : 'pending'
 }
+export const reconcileZenon = async (...check: Parameters<typeof checkZenon>): Promise<boolean> => await checkZenon(...check) === 'resolved'
 
 /**
  * What a check of an EVM send found.

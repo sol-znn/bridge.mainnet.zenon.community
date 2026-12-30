@@ -59,3 +59,45 @@ describe('exact Zenon evidence reconciliation', () => {
     expect(operations.entries[0].state).toBe('submitted')
   })
 })
+
+describe('a Zenon send whose block the network never got', () => {
+  const lacks = { c: { callOrNull: async () => null } } as any
+  async function lost(amount = '7') {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-01T00:00:00Z'))
+    const { block, intent } = fixture(), sent = { ...intent, payload: JSON.stringify({ ...JSON.parse(intent.payload), amount }) }, other = { ...intent, payload: JSON.stringify({ ...JSON.parse(intent.payload), amount: '8' }) }
+    const journal = await import('../../src/state/operations.ts'), { checkZenon } = await import('../../src/state/reconcile.ts')
+    await journal.journalSubmission(sent, () => {}, async () => block.hash)
+    return { ...journal, checkZenon, block, sent, other, operation: journal.operations.entries[0], later: () => vi.setSystemTime(Date.now() + 600_000) }
+  }
+  afterEach(() => { vi.useRealTimers() })
+  it('frees its account for other sends once the user has looked, and only after ten minutes', async () => {
+    const x = await lost(), check = vi.fn((o: typeof x.operation) => x.checkZenon(lacks, o))
+    expect(await x.checkZenon(lacks, x.operation)).toBe('missing'); expect(() => x.beginOperation(x.other)).toThrow('unconfirmed')
+    await expect(x.reviewDroppedOperation(x.operation.id, true, check)).rejects.toThrow('Too early'); x.later()
+    await expect(x.reviewDroppedOperation(x.operation.id, false, check)).rejects.toThrow('Tick the box'); expect(check).not.toHaveBeenCalled()
+    await x.reviewDroppedOperation(x.operation.id, true, check); x.restoreOperations()
+    expect(x.operations.error).toBe(''); expect(x.operations.entries[0]).toMatchObject({ hash: x.block.hash, state: 'submitted', droppedAt: Math.floor(Date.now() / 1000) })
+    expect(() => x.beginOperation(x.sent)).toThrow('unconfirmed'); expect(x.beginOperation(x.other).state).toBe('awaiting-wallet')
+  })
+  it('stays held while its block waits for a momentum', async () => {
+    const x = await lost(); x.later()
+    const read = vi.fn(async (method: string) => method === 'ledger.getUnconfirmedBlocksByAddress' ? { count: 1, list: [{ hash: x.block.hash }] } : null)
+    expect(await x.checkZenon({ c: { callOrNull: read } } as any, x.operation)).toBe('pending'); expect(read).toHaveBeenLastCalledWith('ledger.getUnconfirmedBlocksByAddress', [x.operation.account, 0, 50])
+    await expect(x.reviewDroppedOperation(x.operation.id, true, (o) => x.checkZenon({ c: { callOrNull: read } } as any, o))).rejects.toThrow('may still land')
+  })
+  it('stays held while the node has it, or can\'t be asked', async () => {
+    const x = await lost(); x.later(); x.block.confirmationDetail.numConfirmations = 0
+    await expect(x.reviewDroppedOperation(x.operation.id, true, (o) => x.checkZenon({ c: { callOrNull: async () => x.block } } as any, o))).rejects.toThrow('may still land')
+    await expect(x.reviewDroppedOperation(x.operation.id, true, (o) => x.checkZenon({ c: { callOrNull: async () => { throw new Error('busy') } } } as any, o))).rejects.toThrow('busy')
+    expect(x.operation.droppedAt).toBeUndefined(); expect(() => x.beginOperation(x.other)).toThrow('unconfirmed')
+  })
+  it('holds it again when the block turns up after all, and counts it when it is confirmed', async () => {
+    const x = await lost(); x.later(); await x.reviewDroppedOperation(x.operation.id, true, (o) => x.checkZenon(lacks, o)); expect(x.dismissed(x.operation)).toBe(true)
+    const has = { c: { callOrNull: async () => x.block } } as any; x.block.confirmationDetail.numConfirmations = 0
+    expect(await x.checkZenon(has, x.operation)).toBe('pending'); expect(x.dismissed(x.operation)).toBe(false); expect(() => x.beginOperation(x.other)).toThrow('unconfirmed')
+    x.block.confirmationDetail.numConfirmations = 1; expect(await x.checkZenon(has, x.operation)).toBe('resolved'); expect(x.operation.state).toBe('confirmed'); expect(x.beginOperation(x.other).state).toBe('awaiting-wallet')
+  })
+  it('may be made again when it carries no amount, such as a redeem', async () => {
+    const x = await lost('0'); x.later(); await x.reviewDroppedOperation(x.operation.id, true, (o) => x.checkZenon(lacks, o)); expect(x.beginOperation(x.sent).state).toBe('awaiting-wallet')
+  })
+})

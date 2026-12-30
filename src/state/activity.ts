@@ -445,6 +445,11 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[], timeOf: (height: 
       })
     }
   }
+  // A wrap whose send was dismissed waits for nothing.
+  for (const i of items) {
+    const sent = i.kind === 'wrap' && !i.wrap ? operationForHash('zenon', zenonChain(), i.sourceTx) : undefined
+    if (sent && dismissed(sent)) i.status = { state: 'failed', label: 'Dismissed', tone: 'dim' }
+  }
   return items.sort((a, b) => b.createdAt - a.createdAt)
 }
 

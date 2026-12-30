@@ -130,6 +130,17 @@ page asks the network once more before it dismisses. A wallet that leaves a
 question without an answer for ten seconds counts as not answering: the page
 says so and dismisses nothing. Unlock it and try again.
 
+## When a Zenon send never arrives
+
+Syrius may return a hash for a block that never reached the network. **Check**
+then says **This node doesn't have it**. The page asks only a node that is up to
+date and on the network the send was made on, and a block that is in no momentum
+yet counts as there. Look in the wallet's history, tick
+**Not in my wallet's pending or history** and press **Dismiss**, ten minutes
+after the send at the earliest. A wrap's row in Activity then ends as
+**Dismissed**. If the block turns up later, the hold comes back until it is
+confirmed.
+
 ## What a dismissal allows
 
 A dismissed send may still land, so the page doesn't make the same one again:

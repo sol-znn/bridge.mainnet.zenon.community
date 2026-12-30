@@ -107,6 +107,18 @@ describe('the row of an unwrap its wallet replaced', () => {
   })
 })
 
+describe('the row of a wrap that never reached Zenon', () => {
+  it('waits no longer once its send was dismissed', async () => {
+    chain(null); const x = await sentUnwrap(), id = 'ab'.repeat(32), wrap = { toAddress: 'z1qxemdeddedxdrydgexxxxxxxxxxxxxxxmqgr0d', amount: '97', tokenStandard: zts, data: '', fromBlockHash: '00'.repeat(32), blockType: 2 }
+    x.operations.entries.splice(0); x.activity.local.splice(0)
+    await x.journalSubmission({ source: 'zenon', chainId: 1, account: recipient, kind: 'zenon-send', payload: JSON.stringify(wrap) }, () => {}, async () => id)
+    x.remember({ kind: 'wrap', id, chainId: 1, toAddress: account, from: recipient, tokenStandard: zts, amount: '97', createdAt: Math.floor(Date.now() / 1000) - 86_400 })
+    await x.refreshActivity(); expect(x.activity.items).toMatchObject([{ status: { state: 'confirming' } }]); expect(x.pendingCount()).toBe(1)
+    const sent = x.operationForHash('zenon', 1, id)!; sent.createdAt -= 700; await x.reviewDroppedOperation(sent.id, true, async () => 'missing'); await x.refreshActivity()
+    expect(x.activity.items).toMatchObject([{ status: { state: 'failed', label: 'Dismissed' } }]); expect(x.pendingCount()).toBe(0)
+  })
+})
+
 describe('a refresh another one has overtaken', () => {
   it('does not write its answer over the newer one', async () => {
     chain({ hash: other, nonce: 5, input: '0x9999' }); const x = await sentUnwrap(), id = x.operations.entries[0].id

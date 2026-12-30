@@ -68,7 +68,7 @@ function valid(value: unknown): value is Operation {
     typeof r.kind === 'string' && r.kind.length <= 64 && typeof r.payload === 'string' && r.payload.length <= 32_768 &&
     Number.isSafeInteger(r.createdAt) && r.createdAt >= 0 && states.includes(r.state) && validPayload(r) && (r.hash === undefined || validHash(r.source, r.hash)) &&
     (r.reviewedAt === undefined || Number.isSafeInteger(r.reviewedAt) && r.reviewedAt >= r.createdAt + UNKNOWN_REVIEW_DELAY_SECONDS) &&
-    (r.droppedAt === undefined || r.source === 'evm' && r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= r.createdAt + DROPPED_REVIEW_DELAY_SECONDS) &&
+    (r.droppedAt === undefined || r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= r.createdAt + DROPPED_REVIEW_DELAY_SECONDS) &&
     (r.seenAt === undefined || r.droppedAt !== undefined && Number.isSafeInteger(r.seenAt) && r.seenAt >= r.createdAt) &&
     (r.nonce === undefined || r.source === 'evm' && r.hash !== undefined && validNonce(r.nonce)) && validReplacement(r) &&
     (r.holder === undefined || r.source === 'evm' && r.hash !== undefined && validHash('evm', r.holder) && r.holder.toLowerCase() !== r.hash.toLowerCase()) &&
@@ -244,13 +244,13 @@ export async function reviewHashlessOperation(id: string, acknowledged: boolean)
   })
 }
 
-/** The EVM send with a known hash that a ticked review is about, as every tab has it by now. */
+/** The send with a known hash that a ticked review is about, as every tab has it by now. */
 function underReview(id: string, acknowledged: boolean): Operation {
   if (!acknowledged) throw new Error('Tick the box first')
   if (operations.error) throw new Error(operations.error)
   mergeStored()
   const record = operations.entries.find((r) => r.id === id)
-  if (!record?.hash || record.source !== 'evm' || !undecided(record)) throw new Error("This one can't be dismissed")
+  if (!record?.hash || !undecided(record)) throw new Error("This one can't be dismissed")
   return record
 }
 
@@ -292,7 +292,9 @@ export async function reviewDroppedOperation(id: string, acknowledged: boolean, 
     if (dismissed(record)) return
     if (needsLook(outcome)) throw new Error('Your wallet sent something else. Look at it first.')
     // Another tab may have seen it on the network while this one asked.
-    if (!droppable(outcome) || record.seenAt !== seenAt || outcome === 'missing' && record.nonce !== undefined) throw new Error('It may still land. Cancel it in your wallet first.')
+    if (!droppable(outcome) || record.seenAt !== seenAt || outcome === 'missing' && record.nonce !== undefined) {
+      throw new Error(record.source === 'zenon' ? 'It may still land. Check again later.' : 'It may still land. Cancel it in your wallet first.')
+    }
     record.droppedAt = Math.max(Math.floor(Date.now() / 1000), (record.seenAt ?? 0) + 1)
     persist()
   })

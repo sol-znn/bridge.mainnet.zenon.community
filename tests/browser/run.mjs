@@ -327,6 +327,20 @@ try {
   }), '0x'+'a3'.repeat(32))
   check('a wallet that is slow to answer a dismissal holds up no other send, and a dismissed redeem can be made again')
   await clean()
+  await page.evaluate(() => {
+    const f = window.__fixture
+    localStorage.setItem('bridge.operations.v1', JSON.stringify([{ id: 'never-arrived-fixture', source: 'zenon', chainId: 1, account: f.syrius.address, kind: 'zenon-send', state: 'submitted', hash: 'ab'.repeat(32), createdAt: Math.floor(Date.now()/1000)-700,
+      payload: JSON.stringify({ toAddress: f.BRIDGE, amount: '7', tokenStandard: 'zts1znnxxxxxxxxxxxxx9z4ulx', data: '', fromBlockHash: '00'.repeat(32), blockType: 2 }) }]))
+    f.restoreOperations(); location.hash = '#/activity'
+  })
+  await page.waitForSelector('[data-testid="operation-recovery"]'); assert.equal(await page.$('[data-testid="hashless-review"]'), null)
+  await page.click('[data-testid="operation-recovery"] button::-p-text(Check)'); await page.waitForSelector('[data-testid="hashless-review-ack"]')
+  assert((await page.$eval('[data-testid="operation-recovery"]', (e) => e.textContent)).includes("This node doesn't have it"))
+  await page.click('[data-testid="hashless-review-ack"]'); await page.click('[data-testid="hashless-review-action"]')
+  await page.waitForFunction(() => document.querySelector('[data-testid="operation-recovery"]')?.textContent.includes('Dismissed. The same send stays blocked.'))
+  assert(await page.evaluate(() => JSON.parse(localStorage.getItem('bridge.operations.v1'))[0].droppedAt > 0))
+  check('a Zenon send the network never got can be dismissed once the node was asked')
+  await clean()
   const liquidity = async (settings={}) => {
     await page.evaluate((json)=>{const values=JSON.parse(json);for(const key of ['allowance','reward'])if(key in values)values[key]=BigInt(values[key]);Object.assign(window.__fixture.knobs,values);location.hash='#/liquidity'},JSON.stringify(settings,(_key,value)=>typeof value==='bigint'?value.toString():value))
     await page.waitForSelector('input[aria-label="wZNN amount"]')

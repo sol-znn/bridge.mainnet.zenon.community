@@ -185,7 +185,8 @@ the second time: the EVM redeem, whose request the contract pays once, and
 Zenon calls without an amount. A later original hash restores the account
 pause until its exact evidence is reconciled. A send whose hash is known can be
 reviewed the same way only after ten minutes, once its network no longer has it
-and its nonce is used or was never seen. A send mined under its own hash with
+and its nonce is used or was never seen; a Zenon send, once a node that is up to
+date doesn't have its block. A send mined under its own hash with
 other details than were asked for is closed by the same kind of review, without
 the wait, and so is one whose nonce went to a call that is neither the same nor a
 cancel. A review asks the network outside the Web Lock and takes the lock again
