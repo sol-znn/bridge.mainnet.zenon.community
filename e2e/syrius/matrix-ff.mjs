@@ -138,7 +138,7 @@ try {
 
   step = 'wrap'
   await s.exec(`const el = document.querySelector('input[aria-label="Amount"]'); el.focus(); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '2'); el.dispatchEvent(new Event('input', { bubbles: true })); return 1`)
-  await until(async () => s.exec('return document.querySelector("[data-testid=bridge-action]")?.textContent.includes("Bridge to Anvil") && !document.querySelector("[data-testid=bridge-action]").disabled'), 60000, 'bridge action')
+  await until(async () => s.exec('return /Bridge [^ ]+ to Anvil/.test(document.querySelector("[data-testid=bridge-action]")?.textContent) && !document.querySelector("[data-testid=bridge-action]").disabled'), 60000, 'bridge action')
   await s.exec('document.querySelector("[data-testid=bridge-action]").click(); return 1'); await wait(800)
   await s.exec('document.querySelector("[data-testid=terms-all]").click(); return 1'); await wait(300)
   await s.exec('document.querySelector("[data-testid=terms-continue]").click(); return 1')

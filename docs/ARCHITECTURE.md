@@ -104,7 +104,12 @@ What the chain cannot say is skipped off the build's own chain: explorer links,
 the plasma bot and the Uniswap pool. An EVM chain the build has no RPC for is
 read through the connected EVM wallet once it is on that chain. Transfers
 remembered in the browser carry their Zenon chain identifier and show only on
-that chain.
+that chain. Tabs share them: a save joins what other tabs have written down
+since, and a transfer sent in one shows in the others.
+
+A wrap that Zenon's contract refused, as it does while the bridge is halted,
+never becomes a request. Its receive block says so and carries the amount back,
+and then the row reads "Refused and returned".
 
 ## Orchestrator status
 
@@ -115,7 +120,8 @@ is derived from the chain:
 - Orchestrators send `UpdateWrapRequest` and `UnwrapToken` from their pillar's
   producer address, rotating by request id. The bridge contract's receive
   blocks show who sent each one and when. Mapping producers to pillars gives
-  "seen signing".
+  "seen signing", and only calls from a pillar's producer count as a sign of
+  life.
 - `getAllUnsignedWrapTokenRequests` lists wraps without a signature. One past
   finality for six hours means the ceremony is not happening.
 
@@ -126,6 +132,10 @@ action button uses: "Bridge is halted", "New key in progress", "Bridge is
 stalled". The form carries no second note. The Advanced "Send anyway" switch
 overrides only a health warning; halted contracts and configuration/identity
 guards still block writes. Thresholds are in `src/core/orchestrators.ts`.
+
+After a halt Zenon's contract goes on refusing every call for
+`unhaltDurationInMomentums`. That time counts as paused, on the form, in the
+banner and for redeems on Zenon, and the page says how long it still takes.
 
 ## Writes
 
@@ -265,6 +275,15 @@ cheap (`checkRouters`: a KyberSwap route, Across's route list, LI.FI's chain
 list, none of them a quote). If neither kind of swap has a router that
 answers, or only one kind has, a banner says so. A pair with no route reads
 "No route found" on the button.
+
+The form keeps the route that was picked, or that an amount was typed for,
+while that route is away: one failed read closes a route until the next
+refresh, and a node that reconnects empties the list. It shows the token as it
+was last read, the button says "Route unavailable" or the reason, and the route
+opens again by itself. Another route takes its place only while nothing was
+picked or typed, or when the node lists other routes altogether, which also
+clears the amount. The action button names the token it sends. A swap's chain is
+its source asset's and does not depend on the bridge's routes.
 
 What changes on the page for a swap: Syrius is not asked for, the bridge's
 terms are not asked for, the time shown is the quote's (seconds, not the

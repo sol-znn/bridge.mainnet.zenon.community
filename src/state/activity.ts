@@ -27,6 +27,8 @@ export interface LocalWrap {
   id: string
   /** Zenon chain identifier; absent on records from before it was kept. */
   contract?: string
+  /** Zenon's bridge contract refused the wrap and sent the amount back. */
+  outcome?: 'returned'
   terminal?: boolean
   znn?: number
   chainId: number
@@ -126,15 +128,51 @@ function load(): LocalRecord[] {
   }
 }
 
+/** One send, in whichever tab it was written down. An unwrap goes without its hash: sped up in the wallet, it gets another one. */
+const sendOf = (r: LocalRecord) => r.kind === 'wrap' ? r.id : JSON.stringify([r.chainId, r.from, r.toAddress, r.tokenAddress, r.amount, r.createdAt])
+const hashOf = (r: LocalRecord) => r.kind === 'wrap' ? r.id : r.txHash
+
+/**
+ * This tab's rows with the ones other tabs have written down since, newest
+ * first. What another tab found out about a row is taken over. Null when the
+ * stored rows can't be read, and then they are left as they are.
+ */
+function withStored(): LocalRecord[] | null {
+  const raw: unknown = JSON.parse(localStorage.getItem(KEY) || '[]')
+  if (!Array.isArray(raw) || raw.length > 10_000 || !raw.every(validLocal)) return null
+  const own = new Map(activity.local.map((r) => [sendOf(r), r])), added: LocalRecord[] = []
+  for (const theirs of raw as LocalRecord[]) {
+    const mine = own.get(sendOf(theirs))
+    if (!mine) added.push(theirs)
+    else if (hashOf(mine).toLowerCase() === hashOf(theirs).toLowerCase()) Object.assign(mine, { ...theirs, ...mine })
+  }
+  return added.length ? [...activity.local, ...added].sort((a, b) => b.createdAt - a.createdAt) : activity.local
+}
+
 function save() {
   if (localStorageProblem) { activity.storageError = localStorageProblem; return }
   try {
-    const retained = activity.local.filter((r) => !r.terminal).concat(activity.local.filter((r) => r.terminal).slice(0, 200))
+    const rows = withStored()
+    if (!rows) { activity.storageError = 'Saved rows are unreadable. Kept as they were.'; return }
+    const retained = rows.filter((r) => !r.terminal).concat(rows.filter((r) => r.terminal).slice(0, 200))
     localStorage.setItem(KEY, JSON.stringify(retained))
   } catch {
     activity.storageError = "Can't save rows. Keep your transaction hashes."
   }
 }
+
+// A transfer sent in another tab shows here too, and an address followed there.
+if (typeof window !== 'undefined') window.addEventListener?.('storage', (event) => {
+  if (event.key === WATCH_KEY) activity.watched = loadWatched()
+  else if (event.key !== KEY || localStorageProblem) return
+  else {
+    let rows: LocalRecord[] | null = null
+    try { rows = withStored() } catch { /* the next save says so */ }
+    if (!rows || rows === activity.local) return
+    activity.local = rows
+  }
+  void refreshActivity()
+})
 
 /** The records sent on the chain the node in use is on. */
 const localHere = () => activity.local.filter((r) => (r.znn ?? config.zenonChainId) === zenonChain())
@@ -182,7 +220,7 @@ function validLocal(value: unknown): value is LocalRecord {
   if (r.contract !== undefined && !isEvmRecipient(r.contract)) return false
   if (r.kind === 'wrap') {
     try { parseZts(r.tokenStandard) } catch { return false }
-    return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress)
+    return /^[0-9a-f]{64}$/i.test(r.id) && isAddress(r.from) && isEvmRecipient(r.toAddress) && (r.outcome === undefined || r.outcome === 'returned')
   }
   return /^0x[0-9a-f]{64}$/i.test(r.txHash) && isEvmRecipient(r.from) && isAddress(r.toAddress) && isEvmRecipient(r.tokenAddress) &&
     (r.logIndex === undefined || Number.isSafeInteger(r.logIndex) && r.logIndex >= 0 && r.logIndex < 4_000_000_000)
@@ -203,7 +241,8 @@ export function refreshActivity(): Promise<void> {
   if (activity.context !== key) { activity.items = []; activity.redeemBlocks = {}; activity.evmBlocks = {}; activity.loadedOnce = false }
   activity.context = key
   activity.loading = true
-  activity.readAt = 0
+  // The last read of the same rows stands, no longer than it did, until this one arrives or fails.
+  if (!activity.items.length) activity.readAt = 0
   const promise = (async () => {
     try {
       // Exact publication reconciliation does not depend on complete address
@@ -226,6 +265,10 @@ export function refreshActivity(): Promise<void> {
         if (!current()) return
         if (r.kind === 'wrap' && !allWraps.some((w) => w.id === r.id)) {
           const exact = await a.wrapById(r.id)
+          if (!exact && !r.outcome && await wasReturned(() => a.wrapReturned(r.id)) && current()) {
+            const stored = activity.local.find((x) => x.kind === 'wrap' && x.id === r.id) as LocalWrap | undefined
+            if (stored) { stored.outcome = 'returned'; stored.terminal = true; save() }
+          }
           if (exact && exact.chainId === r.chainId && exact.toAddress.toLowerCase() === r.toAddress.toLowerCase()) allWraps.push(exact)
         } else if (r.kind === 'unwrap') {
           let logIndex = r.logIndex
@@ -275,6 +318,11 @@ export function refreshActivity(): Promise<void> {
   })()
   active = { key, promise }
   return promise
+}
+
+/** A wrap that Zenon has and that is no request. Without an answer it goes on waiting. */
+async function wasReturned(read: () => Promise<boolean>): Promise<boolean> {
+  try { return await read() } catch { return false }
 }
 
 function dedupe<T>(list: T[], key: (x: T) => string): T[] {
@@ -377,7 +425,7 @@ function build(wraps: WrapRequest[], unwraps: UnwrapRequest[]): Item[] {
         bonus: false,
         context: activity.context,
       sourceTx: r.id,
-        status: { state: 'confirming', label: 'Confirming', tone: 'wait' },
+        status: r.outcome === 'returned' ? { state: 'failed', label: 'Refused and returned', tone: 'warn' } : { state: 'confirming', label: 'Confirming', tone: 'wait' },
       })
     }
     if (r.kind === 'unwrap' && !unwraps.some((u) => u.transactionHash.replace(/^0x/, '') === r.txHash.replace(/^0x/, '').toLowerCase())) {

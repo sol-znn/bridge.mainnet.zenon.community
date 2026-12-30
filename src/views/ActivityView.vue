@@ -12,6 +12,7 @@ import StatusChip from '../components/StatusChip.vue'
 import OperationRecovery from '../components/OperationRecovery.vue'
 import { activity, refreshActivity, setWatched, type Item } from '../state/activity.ts'
 import { bridge, bridgeDown, nodeContext, routeByZts } from '../state/bridge.ts'
+import { zenonRefuses } from '../state/pause.ts'
 import { evm, ensureChain } from '../state/evm.ts'
 import { syrius, sendBlock, connectSyrius, checkSyriusNetwork } from '../state/zenon.ts'
 import { toast, toastError } from '../state/toasts.ts'
@@ -59,6 +60,16 @@ onUnmounted(() => { mounted = false; clearInterval(timer) })
 const freshHistory = () => mounted && activity.readAt > 0 && Date.now() - activity.readAt < 120_000 && !activity.error
 const left = (i: Item) => (i.status.eta ? activity.builtAt + i.status.eta - now.value : 0)
 
+/** The rows are read for the chain the wallet is on. Switched, they are read again and this one is taken from there. */
+async function onItsChain(i: Item): Promise<Item> {
+  await ensureChain(i.chainId)
+  await refreshActivity()
+  const again = activity.items.find((x) => x.key === i.key)
+  if (activity.error || !again) throw new Error(activity.error || 'Refresh this request on its original network before redeeming')
+  if (again.status.state !== i.status.state) throw new Error('This request has moved on. Look at it again.')
+  return again
+}
+
 const trackOpen = ref(false)
 const watchText = ref('')
 // The same test the store applies, so a mis-cased 0x address is refused here
@@ -71,11 +82,12 @@ function addWatch() {
 }
 
 async function redeemWrap(i: Item) {
-  const w = i.wrap!
+  let w = i.wrap!
   const net = bridge.networks.find((n) => n.chainId === w.chainId)
   if (!net || !evm.selected || !evm.account) return void (evm.pickerOpen = true)
   activity.busy[i.key] = true
   try {
+    if (evm.chainId !== w.chainId) { i = await onItsChain(i); w = i.wrap! }
     if (i.context !== activity.context || !freshHistory()) throw new Error('Refresh this request on its original network before redeeming')
     const context = nodeContext(), account = evm.account, provider = evm.selected.provider, step = i.status.state
     const guard = () => {
@@ -116,6 +128,7 @@ async function redeemWrap(i: Item) {
 
 async function redeemUnwrap(i: Item) {
   const u = i.unwrap!
+  if (zenonRefuses()) return toast('Zenon refuses redeems while the bridge is paused', 'warn')
   if (!syrius.address) {
     try {
       await connectSyrius()

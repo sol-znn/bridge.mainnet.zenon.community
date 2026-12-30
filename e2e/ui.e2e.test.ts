@@ -229,7 +229,7 @@ state: ${await page.evaluate(() => { const b = (window as any).__bridge; return 
   it('wraps 2 ZNN from the Bridge view, after the terms', async () => {
     await page.type('input[aria-label="Amount"]', '2')
     await page.waitForFunction(() => (document.querySelector('[data-testid="bridge-receive"]') as HTMLInputElement | null)?.value === '1.94')
-    await page.waitForFunction(() => document.querySelector('[data-testid="bridge-action"]')?.textContent?.includes('Bridge to Anvil'))
+    await page.waitForFunction(() => /Bridge \S+ to Anvil/.test(document.querySelector('[data-testid="bridge-action"]')?.textContent ?? ''))
     await click('[data-testid="bridge-action"]')
     await click('[data-testid="terms-all"]')
     await click('[data-testid="terms-continue"]')
@@ -259,7 +259,7 @@ state: ${await page.evaluate(() => { const b = (window as any).__bridge; return 
     await page.type('input[aria-label="Amount"]', '1')
     await page.waitForFunction(() => document.querySelector('[data-testid="bridge-action"]')?.textContent?.includes('Approve'), { timeout: 30_000 })
     await click('[data-testid="bridge-action"]')
-    await page.waitForFunction(() => document.querySelector('[data-testid="bridge-action"]')?.textContent?.includes('Bridge to Zenon'), { timeout: 60_000 })
+    await page.waitForFunction(() => /Bridge \S+ to Zenon/.test(document.querySelector('[data-testid="bridge-action"]')?.textContent ?? ''), { timeout: 60_000 })
     const before = await wznn()
     await click('[data-testid="bridge-action"]')
     await page.waitForFunction(() => location.hash === '#/activity', { timeout: 60_000 })

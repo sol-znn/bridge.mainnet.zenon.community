@@ -134,6 +134,8 @@ export interface Page<T> {
 }
 
 type Raw = Record<string, unknown>
+/** What a contract's receive block says of a call it refused: 2, in eight bytes. */
+const RECEIVE_FAILED = 'AAAAAAAAAAI='
 const big = v.amount
 function token(value: unknown): ZtsToken | null {
   if (value === null) return null
@@ -147,12 +149,14 @@ function pair(value: unknown): TokenPair {
     redeemable: v.flag(r.redeemable), owned: v.flag(r.owned), minAmount: big(r.minAmount), feePercentage: v.integer(r.feePercentage, 10_000),
     redeemDelay: v.integer(r.redeemDelay), metadata: v.text(r.metadata) }
 }
+/** An EVM address as this page writes it. */
+const recipient = (value: unknown) => v.evmAddress(typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value) ? '0x' + value : value)
 function wrap(value: unknown): WrapRequest {
   const r = v.record(value)
   const amount = big(r.amount), fee = big(r.fee)
   if (fee > amount) throw new Error('RPC fee exceeds amount')
   return { networkClass: v.integer(r.networkClass, 0xffffffff), chainId: v.integer(r.chainId, 0xffffffff), id: v.hash(r.id),
-    toAddress: v.evmAddress(r.toAddress), tokenStandard: v.tokenStandard(r.tokenStandard), tokenAddress: v.evmAddress(r.tokenAddress),
+    toAddress: recipient(r.toAddress), tokenStandard: v.tokenStandard(r.tokenStandard), tokenAddress: v.evmAddress(r.tokenAddress),
     amount, fee, signature: v.text(r.signature, 256), creationMomentumHeight: v.integer(r.creationMomentumHeight), token: token(r.token),
     confirmationsToFinality: v.integer(r.confirmationsToFinality) }
 }
@@ -260,6 +264,19 @@ export class ZenonApi {
     return r ? wrap(r) : null
   }
 
+  /**
+   * Whether the bridge contract refused a wrap and sent the amount back, as it
+   * does while it is halted. Its receive block then carries the status "failed"
+   * and the refund (go-zenon, vm.go rollbackEmbedded), and no request exists.
+   */
+  async wrapReturned(id: string): Promise<boolean> {
+    const send = await this.c.callOrNull<Raw>('ledger.getAccountBlockByHash', [id])
+    if (!send?.pairedAccountBlock) return false
+    const received = v.record(send.pairedAccountBlock)
+    return received.address === BRIDGE && v.hash(received.fromBlockHash) === id.toLowerCase() && !!received.confirmationDetail && received.data === RECEIVE_FAILED &&
+      v.list(received.descendantBlocks, true).map(v.record).some((back) => back.toAddress === send.address && back.tokenStandard === send.tokenStandard && big(back.amount) === big(send.amount))
+  }
+
   async allWraps(pageIndex = 0, pageSize = 1): Promise<Page<WrapRequest>> {
     return page(await this.c.call('embedded.bridge.getAllWrapTokenRequests', [pageIndex, pageSize]), wrap)
   }
@@ -297,7 +314,8 @@ export class ZenonApi {
         if (!send || !conf) continue
         out.push({
           address: v.zenonAddress(send.address),
-          selector: selectorOf(v.text(send.data)),
+          // The method is in the first four bytes, and nothing else is needed.
+          selector: typeof send.data === 'string' ? selectorOf(send.data.slice(0, 8)) : '',
           momentumHeight: v.integer(conf.momentumHeight),
           momentumTimestamp: v.integer(conf.momentumTimestamp),
         })

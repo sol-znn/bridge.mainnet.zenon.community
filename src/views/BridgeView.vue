@@ -25,6 +25,7 @@ import { evm, ensureChain, walletForReads } from '../state/evm.ts'
 import { referrer } from '../state/referral.ts'
 import { remember } from '../state/activity.ts'
 import { accepted } from '../state/ack.ts'
+import { reopening, reopensIn } from '../state/pause.ts'
 import { go, bridgePrefill } from '../state/router.ts'
 import { mode, checkSwap, type Mode } from '../state/swap.ts'
 import { toast, toastError, TOAST_ERROR_MS } from '../state/toasts.ts'
@@ -61,43 +62,60 @@ const termsOpen = ref(false)
 const sending = ref(false)
 const approving = ref(false)
 
-// Opened from another view on a given route.
-const prefill = bridgePrefill.value
+/** The user picked this route, so nothing else may take its place. */
+const picked = ref(false)
+
+// Opened from another view on a given route, which is taken once: from then on the user decides.
+let prefill = bridgePrefill.value
 bridgePrefill.value = null
 if (prefill) {
   dir.value = prefill.dir
   chainId.value = prefill.chainId
 }
 watch(
-  () => bridge.routes.length,
-  () => {
-    if (!prefill) return
-    const r = bridge.routes.find((x) => x.chainId === prefill.chainId && x.pair.tokenStandard === prefill.zts)
-    if (r) routeKey.value = r.key
+  () => bridge.loaded && bridge.routes.length,
+  (listed) => {
+    if (!listed || !prefill) return
+    const wanted = prefill, r = bridge.routes.find((x) => x.chainId === wanted.chainId && x.pair.tokenStandard === wanted.zts)
+    prefill = null
+    if (!r) return
+    chainId.value = r.chainId
+    routeKey.value = r.key
+    picked.value = true
   },
   { immediate: true },
 )
 
-const chains = computed(() => [...new Set(bridge.routes.map((r) => r.chainId))])
-watch(
-  chains,
-  (list) => {
-    if (!chainId.value || !list.includes(chainId.value)) chainId.value = list[0] ?? null
-  },
-  { immediate: true },
-)
-
-const routes = computed(() =>
-  bridge.routes.filter((r) => r.chainId === chainId.value && (dir.value === 'wrap' ? r.canWrap : r.canUnwrap)),
-)
-watch(
-  routes,
-  (list) => {
-    if (!list.some((r) => r.key === routeKey.value)) routeKey.value = list[0]?.key ?? ''
-  },
-  { immediate: true },
-)
+/** The routes that are open in the form's direction. */
+const routes = computed(() => bridge.routes.filter((r) => (dir.value === 'wrap' ? r.canWrap : r.canUnwrap)))
 const route = computed<Route | undefined>(() => routes.value.find((r) => r.key === routeKey.value))
+/** The form's route whether it is open or not, while the node's configuration has it. */
+const chosen = computed(() => bridge.routes.find((r) => r.key === routeKey.value))
+// A route can be gone for a moment: one failed read closes it until the next
+// refresh, and a node that reconnects takes them all away. The form waits for
+// it. Another route in its place would leave the typed amount on another token.
+watch(
+  [routes, () => bridge.loaded, dir, routeKey, chainId],
+  (_now, before) => {
+    if (dir.value === 'swap' || !bridge.loaded) return
+    // The chain that is shown is the one the route sends to.
+    if (route.value) return void (chainId.value = route.value.chainId)
+    // Turning the form around clears the amount.
+    const typed = before[2] === dir.value && amountText.value
+    if (chosen.value && (picked.value || typed)) return
+    // Never shown yet, or the node lists other routes now: the first open one.
+    if (routeKey.value && !chosen.value) amountText.value = ''
+    const next = routes.value.find((r) => r.chainId === chainId.value) ?? routes.value[0] ?? bridge.routes[0]
+    chainId.value = next?.chainId ?? null
+    routeKey.value = next?.key ?? ''
+    picked.value = false
+  },
+  { immediate: true },
+)
+// What the form shows meanwhile is the route as it was last read.
+const lastRoute = ref<Route>()
+watch(route, (r) => { if (r) lastRoute.value = r }, { immediate: true })
+const shownRoute = computed(() => route.value ?? (lastRoute.value?.key === routeKey.value ? lastRoute.value : chosen.value))
 
 // What the router can swap: the bridge's own tokens on each chain, and the chain's coin.
 const swapAssets = computed<SwapAsset[]>(() => {
@@ -119,6 +137,7 @@ function setBridge(d: 'wrap' | 'unwrap', r: Route) {
   dir.value = d
   chainId.value = r.chainId
   routeKey.value = r.key
+  picked.value = true
 }
 function setSwap(from: SwapAsset, to: SwapAsset) {
   swapFrom.value = from
@@ -189,7 +208,7 @@ const options = computed<Option[]>(() => {
       .map((a) => ({ id: assetKey(a), symbol: a.symbol, network: evmChain(a.chainId).name, active: sameAsset(swapTo.value, a), apply: () => src && setSwap(src, a) }))
   }
   if (picker.value === 'from') return [...zenonSources.value, ...unwrapSources.value]
-  const cur = route.value
+  const cur = route.value ?? chosen.value
   if (!cur) return []
   // A token crosses to its own counterpart only: one chain per route from Zenon, Zenon alone from an EVM chain.
   if (dir.value === 'unwrap') return [{ id: cur.key, symbol: cur.zts?.symbol ?? '', network: 'Zenon', active: true, apply: () => setBridge('unwrap', cur) }]
@@ -199,20 +218,20 @@ const options = computed<Option[]>(() => {
 })
 
 // The toggle. Each mode comes back to what it last showed.
-let lastBridge: { dir: 'wrap' | 'unwrap'; key: string } | null = null
+let lastBridge: { dir: 'wrap' | 'unwrap'; chainId: number | null } | null = null
 function setMode(m: Mode) {
   if (busy.value) return
   if (m === mode.value) return
   if (m === 'swap') {
-    if (dir.value !== 'swap' && route.value) lastBridge = { dir: dir.value, key: route.value.key }
+    if (dir.value !== 'swap') lastBridge = { dir: dir.value, chainId: chainId.value }
     const from = swapFrom.value ?? swapAssets.value.find(isNative)
     const to = from && (swapTo.value ?? defaultSwapTarget(from))
     if (from && to) setSwap(from, to)
     return
   }
-  const r = lastBridge && bridge.routes.find((x) => x.key === lastBridge!.key)
-  if (r) setBridge(lastBridge!.dir, r)
-  else dir.value = 'wrap'
+  // A swap leaves the bridge's route as it was, and moves only the chain.
+  dir.value = lastBridge?.dir ?? 'wrap'
+  chainId.value = lastBridge?.chainId ?? chosen.value?.chainId ?? chainId.value
 }
 watch(
   dir,
@@ -237,12 +256,12 @@ const net = computed(() => (chainId.value ? evmChain(chainId.value) : null))
 const evmNet = computed(() => (chainId.value ? bridge.evmNetworks[chainId.value] : undefined))
 
 // What the user holds on the sending side, and the token's units there.
-const srcSymbol = computed(() => (dir.value === 'swap' ? swapFrom.value?.symbol : dir.value === 'wrap' ? route.value?.zts?.symbol : route.value?.evm?.symbol) ?? '')
-const dstSymbol = computed(() => (dir.value === 'swap' ? swapTo.value?.symbol : dir.value === 'wrap' ? route.value?.evm?.symbol : route.value?.zts?.symbol) ?? '')
+const srcSymbol = computed(() => (dir.value === 'swap' ? swapFrom.value?.symbol : dir.value === 'wrap' ? shownRoute.value?.zts?.symbol : shownRoute.value?.evm?.symbol) ?? '')
+const dstSymbol = computed(() => (dir.value === 'swap' ? swapTo.value?.symbol : dir.value === 'wrap' ? shownRoute.value?.evm?.symbol : shownRoute.value?.zts?.symbol) ?? '')
 // Every asset is shown with the chain it is on.
 const srcNet = computed(() => (dir.value === 'wrap' ? 'Zenon' : (net.value?.name ?? '')))
 const dstNet = computed(() => (dir.value === 'swap' ? (swapTo.value ? evmChain(swapTo.value.chainId).name : '') : dir.value === 'wrap' ? (net.value?.name ?? '') : 'Zenon'))
-const decimals = computed(() => (dir.value === 'swap' ? swapFrom.value?.decimals : dir.value === 'wrap' ? route.value?.zts?.decimals : route.value?.evm?.decimals) ?? 8)
+const decimals = computed(() => (dir.value === 'swap' ? swapFrom.value?.decimals : dir.value === 'wrap' ? shownRoute.value?.zts?.decimals : shownRoute.value?.evm?.decimals) ?? 8)
 // The bridge keeps a token's units on both sides; a swap does not.
 const dstDecimals = computed(() => (dir.value === 'swap' ? (swapTo.value?.decimals ?? 18) : decimals.value))
 
@@ -424,12 +443,15 @@ const receiveText = ref('')
 const editingReceive = ref(false)
 const solving = ref(false)
 const solveError = ref('')
+/** What is in the box was typed there, and the amount follows it. */
+let receiveTyped = false
 let solveSeq = 0
 let solveTimer: ReturnType<typeof setTimeout> | undefined
 const receiveShown = computed(() => (editingReceive.value ? receiveText.value : receive.value ? formatUnits(receive.value, dstDecimals.value) : ''))
 function stopReceiveEdit() {
   clearTimeout(solveTimer)
   solveSeq++
+  receiveTyped = false
   editingReceive.value = false
   solving.value = false
   solveError.value = ''
@@ -440,10 +462,26 @@ function onAmountInput() {
 function onReceiveFocus() {
   if (busy.value) return
   receiveText.value = receive.value ? unitsToInput(receive.value, dstDecimals.value) : ''
+  receiveTyped = false
   editingReceive.value = true
 }
+/** On a bridge leg the amount is worked out by the route as it was last read, and again when it is read anew. */
+function sendFor(target: bigint) {
+  const r = shownRoute.value
+  if (!r) return void (amountText.value = '')
+  const fee = r.pair.feePercentage, extra = bonus.value
+  const send = dir.value === 'wrap'
+    ? roundestAmount(wrapAmountFor(target, fee), (a) => wrapReceive(a, fee))
+    : roundestAmount(unwrapAmountFor(target, extra), (a) => unwrapReceive(a, extra))
+  amountText.value = unitsToInput(send, decimals.value)
+}
+watch(route, (r) => {
+  const target = parseUnits(receiveText.value, dstDecimals.value)
+  if (r && dir.value !== 'swap' && editingReceive.value && receiveTyped && target) sendFor(target)
+})
 function onReceiveInput(e: Event) {
   receiveText.value = (e.target as HTMLInputElement).value
+  receiveTyped = true
   editingReceive.value = true
   const target = parseUnits(receiveText.value, dstDecimals.value)
   clearTimeout(solveTimer)
@@ -451,16 +489,7 @@ function onReceiveInput(e: Event) {
   solveError.value = ''
   solving.value = false
   if (!target) return void (amountText.value = '')
-  if (dir.value !== 'swap') {
-    const r = route.value
-    if (!r) return
-    const fee = r.pair.feePercentage, extra = bonus.value
-    const send = dir.value === 'wrap'
-      ? roundestAmount(wrapAmountFor(target, fee), (a) => wrapReceive(a, fee))
-      : roundestAmount(unwrapAmountFor(target, extra), (a) => unwrapReceive(a, extra))
-    amountText.value = unitsToInput(send, decimals.value)
-    return
-  }
+  if (dir.value !== 'swap') return sendFor(target)
   const from = swapFrom.value, to = swapTo.value
   if (!config.swap || !from || !to) return
   solving.value = true
@@ -569,10 +598,17 @@ const needsApproval = computed(
     allowance.value < amount.value,
 )
 
+/** Why the form's route is not open, in the button's few words. */
+function closedBecause(r: Route): string {
+  const why = transferBlocker(r, dir.value === 'wrap' ? 'wrap' : 'unwrap', true)
+  return !why || why === 'Route is closed' || why === 'Destination configuration unavailable' ? 'Route unavailable' : why
+}
+
 // The button says what is missing, in the order the user meets it.
 const blocker = computed<string>(() => {
   const swap = dir.value === 'swap'
   if (!swap && !bridge.loaded) return 'Loading'
+  if (!swap && !route.value && chosen.value) return closedBecause(chosen.value)
   if (swap ? !swapFrom.value || !swapTo.value : !route.value) return 'No route found'
   if (dir.value === 'wrap' && !syrius.address) return syrius.present || syrius.app ? 'Connect Syrius' : 'Install Syrius'
   if (dir.value === 'wrap' && syrius.app && syrius.chainId === null) return 'Check network'
@@ -599,6 +635,7 @@ const blocker = computed<string>(() => {
   }
   const safety = transferBlocker(route.value!, dir.value === 'wrap' ? 'wrap' : 'unwrap', sendWhileDown.value)
   // The banner's word, so the page says one thing about the same state.
+  if (safety === 'Bridge is paused' && reopening()) return `Bridge reopens in ~${duration(reopensIn())}`
   if (safety === 'Bridge is unavailable' && bridge.health?.state === 'down') return 'Bridge is stalled'
   if (safety === 'Bridge is paused') return bridge.info?.halted ? 'Bridge is halted' : 'New key in progress'
   if (safety) return safety
@@ -610,7 +647,7 @@ const actionLabel = computed(() => {
   if (blocker.value) return blocker.value
   if (needsApproval.value) return `Approve ${srcSymbol.value}`
   if (dir.value === 'swap') return swapFrom.value?.chainId === swapTo.value?.chainId ? 'Swap' : `Swap to ${dstNet.value}`
-  return dir.value === 'wrap' ? `Bridge to ${net.value?.name}` : 'Bridge to Zenon'
+  return `Bridge ${srcSymbol.value} to ${dir.value === 'wrap' ? net.value?.name : 'Zenon'}`
 })
 
 const actionable = computed(() => {
@@ -642,7 +679,7 @@ function snapshot() {
   const direction = dir.value
   if (direction === 'swap') throw new Error('Use the captured swap quote')
   const selected = route.value
-  if (!selected || !amount.value || !recipientValid.value) throw new Error('Transfer details are unavailable')
+  if (!selected || selected.chainId !== chainId.value || !amount.value || !recipientValid.value) throw new Error('Transfer details are unavailable')
   const r = { ...selected, pair: { ...selected.pair } }
   const captured = { r, amount: amount.value, receive: receive.value, recipient: recipient.value, znn: node.chainId,
     account: dir.value === 'wrap' ? syrius.address! : evm.account!, provider: evm.selected?.provider,

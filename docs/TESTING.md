@@ -38,6 +38,9 @@ themselves.
 | `lab-journal.test.ts` | Archived definite pre-publication rejections; transport/internal/unknown failures stay pending |
 | `lab-wallet.test.ts` | The devnet mnemonic still derives the lab administrator's address; whitespace is normalised and an invalid phrase refused |
 | `bip39-wordlist.test.ts` | The lab's English wordlist loads from both BIP39 export layouts and a malformed list is refused |
+| `bridge-form.test.ts` | The Bridge view's own script through failed reads, reconnects and swaps: the route, the chain and the typed amount stay together |
+| `bridge-health.test.ts` | Health from the node's raw answers, and the time after a halt |
+| `activity-store.test.ts` | Activity's rows across two tabs, wraps that Zenon refused and returned, and a redeem that first switches the wallet's chain |
 | `readiness.test.ts` | Cold-start minimum height and five-node exact recent hash/chain agreement |
 | `compile.test.ts` | Source/compiler/import/settings cache identity |
 | `state.test.ts` | Retired node/account scopes, atomic refresh and bounded histories |

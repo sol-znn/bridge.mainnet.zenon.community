@@ -155,7 +155,7 @@ try {
 
   step = 'wrap'
   await page.type('input[aria-label="Amount"]', '2')
-  await page.waitForFunction(() => document.querySelector('[data-testid="bridge-action"]')?.textContent?.includes('Bridge to Anvil'), { timeout: 60000 })
+  await page.waitForFunction(() => /Bridge \S+ to Anvil/.test(document.querySelector('[data-testid="bridge-action"]')?.textContent ?? ''), { timeout: 60000 })
   await click('[data-testid="bridge-action"]')
   await click('[data-testid="terms-all"]')
   await click('[data-testid="terms-continue"]')
