@@ -23,6 +23,8 @@ export interface Operation extends OperationIntent {
   state: OperationState
   createdAt: number
   hash?: string
+  /** When the wallet gave that hash. A prompt can stay open for as long as it likes before it does. */
+  sentAt?: number
   /** Conflicting failure reports stay private and require independent review. */
   reportedHashes?: string[]
   /** Explicit user review allows different requests; it never resolves this one. */
@@ -47,6 +49,9 @@ const states = ['awaiting-wallet', 'unknown', 'submitted', 'confirmed', 'reverte
 const terminal = (state: OperationState) => ['confirmed', 'reverted', 'rejected', 'replaced'].includes(state)
 export const operations = reactive({ entries: [] as Operation[], error: '' })
 
+/** When a send went out, as far as is known: a record from before that was kept has only when it was begun. */
+export const sentAt = (r: Pick<Operation, 'createdAt' | 'sentAt'>) => r.sentAt ?? r.createdAt
+
 function validPayload(intent: OperationIntent): boolean {
   try {
     const p = JSON.parse(intent.payload)
@@ -68,7 +73,8 @@ function valid(value: unknown): value is Operation {
     typeof r.kind === 'string' && r.kind.length <= 64 && typeof r.payload === 'string' && r.payload.length <= 32_768 &&
     Number.isSafeInteger(r.createdAt) && r.createdAt >= 0 && states.includes(r.state) && validPayload(r) && (r.hash === undefined || validHash(r.source, r.hash)) &&
     (r.reviewedAt === undefined || Number.isSafeInteger(r.reviewedAt) && r.reviewedAt >= r.createdAt + UNKNOWN_REVIEW_DELAY_SECONDS) &&
-    (r.droppedAt === undefined || r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= r.createdAt + DROPPED_REVIEW_DELAY_SECONDS) &&
+    (r.droppedAt === undefined || r.hash !== undefined && Number.isSafeInteger(r.droppedAt) && r.droppedAt >= sentAt(r) + DROPPED_REVIEW_DELAY_SECONDS) &&
+    (r.sentAt === undefined || r.hash !== undefined && Number.isSafeInteger(r.sentAt) && r.sentAt >= r.createdAt) &&
     (r.seenAt === undefined || r.droppedAt !== undefined && Number.isSafeInteger(r.seenAt) && r.seenAt >= r.createdAt) &&
     (r.nonce === undefined || r.source === 'evm' && r.hash !== undefined && validNonce(r.nonce)) && validReplacement(r) &&
     (r.holder === undefined || r.source === 'evm' && r.hash !== undefined && validHash('evm', r.holder) && r.holder.toLowerCase() !== r.hash.toLowerCase()) &&
@@ -148,6 +154,7 @@ function mergeStored() {
       if (!local.reportedHashes && stored.reportedHashes) local.reportedHashes = [...stored.reportedHashes]
       if (local.reviewedAt === undefined && stored.reviewedAt !== undefined) local.reviewedAt = stored.reviewedAt
       if (local.nonce === undefined && stored.nonce !== undefined) local.nonce = stored.nonce
+      if (local.sentAt === undefined && stored.sentAt !== undefined) local.sentAt = stored.sentAt
       if (local.holder === undefined && stored.holder !== undefined) local.holder = stored.holder
       for (const at of ['droppedAt', 'seenAt'] as const) if ((stored[at] ?? 0) > (local[at] ?? 0)) local[at] = stored[at]
       if (stored.state === 'mismatch' || terminal(stored.state)) Object.assign(local, stored)
@@ -286,7 +293,7 @@ async function reviewChecked(id: string, acknowledged: boolean, check: (record: 
 export async function reviewDroppedOperation(id: string, acknowledged: boolean, check: (record: Operation) => Promise<EvmOutcome>): Promise<void> {
   return reviewChecked(id, acknowledged, check, (record) => {
     if (dismissed(record)) return false
-    if (Math.floor(Date.now() / 1000) - record.createdAt < DROPPED_REVIEW_DELAY_SECONDS) throw new Error('Too early. It may still land.')
+    if (Math.floor(Date.now() / 1000) - sentAt(record) < DROPPED_REVIEW_DELAY_SECONDS) throw new Error('Too early. It may still land.')
     return true
   }, (record, outcome, seenAt) => {
     if (dismissed(record)) return
@@ -369,6 +376,7 @@ export function updateOperation(id: string, update: Pick<Operation, 'state'> & {
   if (update.reportedHashes && (update.state !== 'mismatch' || !update.reportedHashes.length || update.reportedHashes.length > 8 || !update.reportedHashes.every((hash) => validHash(record.source, hash)))) throw new Error('Invalid reported transaction evidence')
   const reports = update.reportedHashes ?? record.reportedHashes
   if (update.hash && reports && (reports.length !== 1 || reports[0].toLowerCase() !== update.hash.toLowerCase())) throw new Error('Conflicting reported hashes require independent review')
+  if (update.hash && !record.hash) record.sentAt = Math.max(Math.floor(Date.now() / 1000), record.createdAt)
   Object.assign(record, update, update.hash ? { hash: update.hash.toLowerCase() } : {}, update.replacedBy ? { replacedBy: update.replacedBy.toLowerCase() } : {})
   try { persist() } catch { /* retain exact result in memory and stop subsequent writes */ }
 }

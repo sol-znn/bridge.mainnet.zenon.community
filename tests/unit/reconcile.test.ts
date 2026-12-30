@@ -79,6 +79,14 @@ describe('a Zenon send whose block the network never got', () => {
     expect(x.operations.error).toBe(''); expect(x.operations.entries[0]).toMatchObject({ hash: x.block.hash, state: 'submitted', droppedAt: Math.floor(Date.now() / 1000) })
     expect(() => x.beginOperation(x.sent)).toThrow('unconfirmed'); expect(x.beginOperation(x.other).state).toBe('awaiting-wallet')
   })
+  it('counts the ten minutes from the hash, however long the wallet took before it', async () => {
+    const x = await lost(), entry = x.operations.entries[0]; expect(entry.sentAt).toBe(entry.createdAt)
+    vi.resetModules(); const journal = await import('../../src/state/operations.ts'); let answer!: (hash: string) => void
+    const sending = journal.journalSubmission({ ...x.other, chainId: 1 }, () => {}, () => new Promise((resolve) => { answer = resolve })); await vi.waitFor(() => expect(answer).toBeDefined())
+    x.later(); answer('ef'.repeat(32)); await sending; const slow = journal.operations.entries.at(-1)!; expect(slow.sentAt).toBe(slow.createdAt + 600)
+    await expect(journal.reviewDroppedOperation(slow.id, true, async () => 'missing')).rejects.toThrow('Too early')
+    x.later(); await journal.reviewDroppedOperation(slow.id, true, async () => 'missing'); journal.restoreOperations(); expect(journal.operations.error).toBe(''); expect(journal.dismissed(journal.operations.entries.at(-1)!)).toBe(true)
+  })
   it('stays held while its block waits for a momentum', async () => {
     const x = await lost(); x.later()
     const read = vi.fn(async (method: string) => method === 'ledger.getUnconfirmedBlocksByAddress' ? { count: 1, list: [{ hash: x.block.hash }] } : null)

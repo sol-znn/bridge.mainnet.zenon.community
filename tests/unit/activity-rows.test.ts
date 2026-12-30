@@ -114,7 +114,7 @@ describe('the row of a wrap that never reached Zenon', () => {
     await x.journalSubmission({ source: 'zenon', chainId: 1, account: recipient, kind: 'zenon-send', payload: JSON.stringify(wrap) }, () => {}, async () => id)
     x.remember({ kind: 'wrap', id, chainId: 1, toAddress: account, from: recipient, tokenStandard: zts, amount: '97', createdAt: Math.floor(Date.now() / 1000) - 86_400 })
     await x.refreshActivity(); expect(x.activity.items).toMatchObject([{ status: { state: 'confirming' } }]); expect(x.pendingCount()).toBe(1)
-    const sent = x.operationForHash('zenon', 1, id)!; sent.createdAt -= 700; await x.reviewDroppedOperation(sent.id, true, async () => 'missing'); await x.refreshActivity()
+    const sent = x.operationForHash('zenon', 1, id)!; sent.createdAt -= 700; sent.sentAt! -= 700; await x.reviewDroppedOperation(sent.id, true, async () => 'missing'); await x.refreshActivity()
     expect(x.activity.items).toMatchObject([{ status: { state: 'failed', label: 'Dismissed' } }]); expect(x.pendingCount()).toBe(0)
   })
 })

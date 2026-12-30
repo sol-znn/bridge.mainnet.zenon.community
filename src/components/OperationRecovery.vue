@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Download } from '@lucide/vue'
 import StatusChip from './StatusChip.vue'
-import { operations, dismissed, droppable, needsLook, repeatable, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, type Operation } from '../state/operations.ts'
+import { operations, dismissed, droppable, needsLook, repeatable, reviewAlteredOperation, reviewDroppedOperation, reviewHashlessOperation, rawJournal, resetUnreadableJournal, DROPPED_REVIEW_DELAY_SECONDS, UNKNOWN_REVIEW_DELAY_SECONDS, sentAt, type Operation } from '../state/operations.ts'
 import type { EvmOutcome } from '../state/reconcile.ts'
 import { api, node, nodeIsCurrent } from '../state/zenon.ts'
 import { readClient } from '../evm/client.ts'
@@ -68,7 +68,7 @@ const DISMISSED = { repeat: 'Dismissed. You can send it again.', hold: 'Dismisse
 const dismissal = (o: Operation) => DISMISSED[repeatable(o) ? 'repeat' : 'hold']
 const landed = (o: Operation) => o.replacedBy ?? o.hash!
 const canReview = (o: Operation) => (altered(o) || !dismissed(o)) && !o.reportedHashes?.length && (o.hash ? ['unknown', 'submitted'].includes(o.state) && (altered(o) || droppable(outcomes.value[o.id])) : o.state === 'unknown')
-const reviewIn = (o: Operation) => altered(o) ? 0 : o.createdAt + (o.hash ? DROPPED_REVIEW_DELAY_SECONDS : UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
+const reviewIn = (o: Operation) => altered(o) ? 0 : (o.hash ? sentAt(o) + DROPPED_REVIEW_DELAY_SECONDS : o.createdAt + UNKNOWN_REVIEW_DELAY_SECONDS) - now.value
 
 /** Only a node that is up to date and on the send's own network can say that the network lacks it. */
 function zenonFor(o: Operation) {
